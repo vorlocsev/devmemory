@@ -3,6 +3,8 @@
 - Available in web UI, REST and MCP search_memory. Project isolation and pagination retained. Not semantic embeddings.
 - Precomputed per-field trigram postings, deep partial FTS fallback and a synthetic bilingual ranking/latency benchmark with deterministic quality checks in CI. Timing is diagnostic, not a Pi acceptance gate.
 
+- Optional vector index foundation: model fingerprint, project-local derived vectors, bounded batch/scan, finite normalized float32, deletion cascade and explicit rebuild. Tests use synthetic provider only; no model inference or public API enabled.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

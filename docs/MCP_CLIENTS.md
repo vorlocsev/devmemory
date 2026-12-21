@@ -70,3 +70,5 @@ The existing `mcp_token`, `mcp_projects` and `mcp_allow_write` continue to confi
 ```
 
 Save HA configuration and restart to add, change or remove credentials. Existing sessions are invalidated on restart; tokens cannot use or delete another agent's sessions. Invalid configuration disables managed MCP while Ingress remains available. The app does not expose credentials via status or logical backup. Full HA configuration/backups contain plaintext secrets; protect them. Agent IDs and scopes do not alter project ownership. This foundation has no UI agent editor, access audit or live revocation. Test negative cross-agent reads and writes before widening production access.
+
+For managed credentials created in Integrations > MCP, copy the one-time token into the intended native client's secret environment variable. The Windows wizard registers only the devmemory server name and does not replace existing registration; configure another named server manually if needed. Do not share secrets or place them in AGENTS.md. Revocation of managed tokens is immediate; static configuration credentials require restart.

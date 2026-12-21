@@ -2,10 +2,11 @@ import json, tempfile, threading, unittest, sys, http.client
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from server import Store
-from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE
+from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE, agent_credentials
 from mcp_server import MemoryTools
 
 TOKEN='agent_test_'+'A'*40
+OTHER='agent_test_'+'B'*40
 VERSION='2025-11-25'
 INIT={'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':VERSION,'capabilities':{},'clientInfo':{'name':'fixture','version':'1'}}}
 def call(name,args): return {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':name,'arguments':args}}
@@ -15,7 +16,7 @@ class HTTPMCPTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.store=Store(Path(self.tmp.name)/'memory.sqlite3')
         for p in ('alpha','beta'): self.store.add_project({'slug':p,'name':p})
-        self.server=make_http_server(self.store,0,TOKEN,['alpha'])
+        self.server=make_http_server(self.store,0,TOKEN,['alpha'],extra_agents=[{'id':'writer','token':OTHER,'projects':['beta'],'allow_write':True}])
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
         self.addCleanup(self.stop)
     def stop(self):
@@ -31,10 +32,10 @@ class HTTPMCPTests(unittest.TestCase):
             r=c.getresponse();raw=r.read()
             return r.status,r.getheader('Mcp-Session-Id'),json.loads(raw) if raw else None
         finally:c.close()
-    def start(self):
-        status,key,reply=self.req(INIT)
+    def start(self,extra=None):
+        status,key,reply=self.req(INIT,extra=extra)
         self.assertEqual(status,200);self.assertEqual(reply['result']['protocolVersion'],VERSION)
-        self.assertEqual(self.req({'jsonrpc':'2.0','method':'notifications/initialized'},key)[0],202)
+        self.assertEqual(self.req({'jsonrpc':'2.0','method':'notifications/initialized'},key,extra=extra)[0],202)
         return key
     def test_auth_and_origin_host(self):
         self.assertEqual(self.req(INIT,auth=False)[0],401)
@@ -54,6 +55,35 @@ class HTTPMCPTests(unittest.TestCase):
         self.assertEqual(self.req(key=key,method='GET')[0],405)
         self.assertEqual(self.req(key=key,method='DELETE')[0],204)
         self.assertEqual(self.req(call('list_projects',{}),key)[0],404)
+    def test_independent_credentials_and_session_binding(self):
+        extra={'Authorization':'Bearer '+OTHER}
+        a=self.start(); b=self.start(extra)
+        read={'jsonrpc':'2.0','id':3,'method':'tools/list'}
+        names=lambda r:{x['name'] for x in r[2]['result']['tools']}
+        self.assertNotIn('add_memory',names(self.req(read,a)))
+        self.assertIn('add_memory',names(self.req(read,b,extra=extra)))
+        rows=lambda r:json.loads(r[2]['result']['content'][0]['text'])['rows']
+        self.assertEqual([x['slug'] for x in rows(self.req(call('list_projects',{}),b,extra=extra))],['beta'])
+        self.assertTrue(self.req(call('get_context',{'project':'alpha'}),b,extra=extra)[2]['result']['isError'])
+        args={'project':'beta','kind':'decision','title':'Scoped','body':'Fixture'}
+        self.assertTrue(self.req(call('add_memory',args),a)[2]['result']['isError'])
+        self.assertTrue(self.req(call('add_memory',dict(args,project='alpha')),b,extra=extra)[2]['result']['isError'])
+        self.assertFalse(self.req(call('add_memory',args),b,extra=extra)[2]['result']['isError'])
+        self.assertEqual(self.store.entries('beta')[0]['status'],'reported')
+        self.assertEqual(self.store.entries('alpha'),[])
+        for method,msg in [('POST',read),('GET',None),('DELETE',None)]:
+            self.assertEqual(self.req(msg,a,method=method,extra=extra)[0],404)
+            self.assertEqual(self.req(msg,b,method=method)[0],404)
+        self.assertEqual(self.req(read,a)[0],200)
+        self.assertEqual(self.req(read,b,extra=extra)[0],200)
+        self.assertEqual(self.req(INIT,extra={'Authorization':'Bearer '+'Z'*40})[0],401)
+    def test_agent_configuration_validation(self):
+        agent={'id':'writer','token':OTHER,'projects':['beta'],'allow_write':True}
+        for invalid in [dict(agent,id='legacy'),dict(agent,token=TOKEN),dict(agent,projects=[]),dict(agent,projects=['beta','beta']),dict(agent,projects='beta'),dict(agent,allow_write=1),dict(agent,token='short'),dict(agent,unknown=True)]:
+            with self.assertRaises(ValueError): agent_credentials(self.store,TOKEN,['alpha'],False,[invalid])
+        with self.assertRaises(ValueError): agent_credentials(self.store,TOKEN,['alpha'],False,[agent,agent])
+        with self.assertRaises(ValueError): agent_credentials(self.store,TOKEN,['alpha'],False,[agent],(OTHER,))
+        with self.assertRaises(ValueError): agent_credentials(self.store,TOKEN,['alpha'],False,[agent]*17)
     def test_headers_and_invalid_json_shape(self):
         self.assertEqual(self.req(INIT,extra={'Accept':'application/json'})[0],406)
         self.assertEqual(self.req(INIT,extra={'Content-Type':'text/plain'})[0],415)

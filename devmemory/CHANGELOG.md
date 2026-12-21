@@ -1,3 +1,8 @@
+# Unreleased — 0.4.3 foundation
+- Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
+- HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.
+- HA option mcp_agents (JSON); changes require app restart. No live agent editor, audit log or live revocation yet.
+
 # 0.4.2 — preview
 - Create a project, optional GitHub binding and opt-in polling schedule atomically in one form. No immediate API request, no overwrite of existing projects and no automatic MCP grant.
 - Browser, storage and HTTP regression tests cover setup, input validation, duplicate conflict and authorization.

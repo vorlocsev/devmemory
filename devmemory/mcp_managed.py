@@ -35,11 +35,15 @@ def start_managed(store,data,github_token='',config_dir='/config',port=8100):
         projects=[p.strip() for p in projects.split(',')]
         if len(projects)>32 or len(set(projects))!=len(projects) or not valid_authority(authority): raise ValueError()
         if token==github_token: raise ValueError()
+        extra=options.get('mcp_agents','')
+        if not isinstance(extra,str) or len(extra)>32768: raise ValueError()
+        extra=json.loads(extra) if extra.strip() else []
+        if not isinstance(extra,list): raise ValueError()
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version=ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(Path(config_dir)/'mcp.crt'),str(Path(config_dir)/'mcp.key'))
-        server=make_http_server(store,port,token,projects,allow_write,tls=context,authority=authority)
-        return ManagedMCP(server),{'state':'enabled','projects':projects,'allow_write':allow_write,'authority':authority,'tls':True}
+        server=make_http_server(store,port,token,projects,allow_write,tls=context,authority=authority,extra_agents=extra,forbidden_tokens=(github_token,))
+        return ManagedMCP(server),{'state':'enabled','projects':projects,'allow_write':allow_write,'authority':authority,'tls':True,'additional_agents':len(extra)}
     except (OSError,ValueError,TypeError,RecursionError):
         if server: server.server_close()
         return None,dict(ERROR)

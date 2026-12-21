@@ -1,5 +1,5 @@
 """Opt-in loopback Streamable HTTP MCP (legacy lifecycle, JSON responses only)."""
-import argparse, hmac, json, os, re, secrets, threading, time, ssl
+import argparse, hashlib, hmac, json, os, re, secrets, threading, time, ssl
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from server import Store, BoundedHTTPServer, SLUG
@@ -8,6 +8,9 @@ from mcp_server import Session, MemoryTools, MAX_LINE, dump
 HTTP_VERSIONS=('2025-11-25','2025-06-18','2025-03-26')
 MAX_SESSIONS=32
 SESSION_IDLE=900
+MAX_EXTRA_AGENTS=16
+TOKEN_PATTERN=re.compile(r'[A-Za-z0-9_-]{32,256}\Z')
+AGENT_PATTERN=re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 
 class Sessions:
     def __init__(self,tools,clock=time.monotonic):
@@ -16,27 +19,28 @@ class Sessions:
         now=self.clock()
         for key in list(self.items):
             if now-self.items[key][2]>=SESSION_IDLE: del self.items[key]
-    def create(self,msg):
+    def create(self,msg,principal='legacy',tools=None):
         with self.lock:
             self.prune()
             if len(self.items)>=MAX_SESSIONS: return 503,None,None
-            session=Session(self.tools)
+            session=Session(self.tools if tools is None else tools)
             version=msg.get('params',{}).get('protocolVersion') if isinstance(msg.get('params'),dict) else None
             if version not in HTTP_VERSIONS: return 400,None,None
             reply=session.handle(msg)
             if not reply or 'result' not in reply: return 400,None,reply
             key=secrets.token_urlsafe(32)
-            self.items[key]=(session,version,self.clock())
+            self.items[key]=(session,version,self.clock(),principal)
             return 200,key,reply
-    def dispatch(self,key,version,msg=None,delete=False):
+    def dispatch(self,key,version,msg=None,delete=False,principal='legacy'):
         with self.lock:
             self.prune()
             if key not in self.items: return 404,None
-            session,negotiated,_=self.items[key]
+            session,negotiated,_,owner=self.items[key]
+            if owner!=principal: return 404,None
             if version is not None and version!=negotiated: return 400,None
             if delete:
                 del self.items[key];return 204,None
-            self.items[key]=(session,negotiated,self.clock())
+            self.items[key]=(session,negotiated,self.clock(),owner)
             if msg is None: return 405,None
             if msg.get('method')=='initialize': return 400,None
             if 'id' not in msg and msg.get('method')=='notifications/initialized' and session.phase!='initializing': return 400,None
@@ -68,8 +72,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_all('Origin') or self.headers.get_all('Host')!=[self.headers.get('Host')] or (self.headers.get('Host') or '').lower() not in self.server.allowed_hosts:
             self.respond(403);return False
         values=self.headers.get_all('Authorization',[])
-        if len(values)!=1 or not hmac.compare_digest(values[0].encode(),('Bearer '+self.server.agent_token).encode()):
+        if len(values)!=1 or not values[0].startswith('Bearer '):
             self.respond(401);return False
+        token=values[0][7:]
+        if not TOKEN_PATTERN.fullmatch(token):
+            self.respond(401);return False
+        digest=hashlib.sha256(token.encode('ascii')).digest()
+        match=None
+        for expected,principal,tools in self.server.agent_credentials:
+            if hmac.compare_digest(digest,expected): match=(principal,tools)
+        if match is None:
+            self.respond(401);return False
+        self.principal,self.agent_tools=match
         return True
     def session_headers(self):
         keys=self.headers.get_all('Mcp-Session-Id',[])
@@ -97,9 +111,9 @@ class Handler(BaseHTTPRequestHandler):
             if not key:
                 if msg['method']!='initialize' or 'id' not in msg: return self.respond(400)
                 if version is not None and (not isinstance(msg.get('params'),dict) or version!=msg['params'].get('protocolVersion')): return self.respond(400)
-                status,created,reply=self.server.sessions.create(msg)
+                status,created,reply=self.server.sessions.create(msg,self.principal,self.agent_tools)
                 return self.respond(status,reply,created)
-            status,reply=self.server.sessions.dispatch(key,version,msg)
+            status,reply=self.server.sessions.dispatch(key,version,msg,principal=self.principal)
             return self.respond(status,reply)
         except (ValueError,UnicodeError,RecursionError): return self.respond(400)
         except TimeoutError: return self.respond(408)
@@ -108,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         try: key,version=self.session_headers()
         except ValueError: return self.respond(400)
         if not key: return self.respond(400)
-        status,_=self.server.sessions.dispatch(key,version,delete=delete)
+        status,_=self.server.sessions.dispatch(key,version,delete=delete,principal=self.principal)
         return self.respond(status)
     def do_GET(self): self.session_method()
     def do_DELETE(self): self.session_method(True)
@@ -134,17 +148,35 @@ class TLSHTTPServer(BoundedHTTPServer):
         # TLS disconnects and malformed clients do not expose credentials or stack traces.
         pass
 
-def make_http_server(store,port,token,projects,allow_write=False,*,tls=None,authority=None):
-    if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{32,256}',token):
-        raise ValueError('Set DEVMEMORY_AGENT_TOKEN to a separate random URL-safe secret (32+ characters)')
-    if not projects or any(not SLUG.fullmatch(p) for p in projects):
-        raise ValueError('Explicit project allowlist required')
+def agent_credentials(store,token,projects,allow_write,extra_agents=(),forbidden_tokens=()):
+    if not isinstance(extra_agents,(list,tuple)) or len(extra_agents)>MAX_EXTRA_AGENTS:
+        raise ValueError('Invalid agent configuration')
+    credentials=[]; names=set(); digests=set()
+    agents=[{'id':'legacy','token':token,'projects':projects,'allow_write':allow_write},*extra_agents]
+    for agent in agents:
+        if not isinstance(agent,dict) or set(agent)!={'id','token','projects','allow_write'}:
+            raise ValueError('Invalid agent configuration')
+        name,secret,scope,write=(agent[k] for k in ('id','token','projects','allow_write'))
+        if not isinstance(name,str) or not AGENT_PATTERN.fullmatch(name) or name in names:
+            raise ValueError('Invalid or duplicate agent ID')
+        if not isinstance(secret,str) or not TOKEN_PATTERN.fullmatch(secret) or secret in forbidden_tokens:
+            raise ValueError('Invalid or reused agent token')
+        if not isinstance(scope,(list,tuple)) or not 1<=len(scope)<=32 or any(not isinstance(p,str) or not SLUG.fullmatch(p) for p in scope) or len(set(scope))!=len(scope) or type(write) is not bool:
+            raise ValueError('Explicit project allowlist and boolean write permission required')
+        digest=hashlib.sha256(secret.encode('ascii')).digest()
+        if digest in digests: raise ValueError('Duplicate agent token')
+        names.add(name);digests.add(digest)
+        credentials.append((digest,name,MemoryTools(store,scope,write)))
+    return tuple(credentials)
+
+def make_http_server(store,port,token,projects,allow_write=False,*,tls=None,authority=None,extra_agents=(),forbidden_tokens=()):
+    credentials=agent_credentials(store,token,projects,allow_write,extra_agents,forbidden_tokens)
     if (tls is None)!=(authority is None): raise ValueError('TLS and explicit authority must be configured together')
     if tls is not None and not valid_authority(authority): raise ValueError('Invalid MCP host authority')
     server=TLSHTTPServer(('0.0.0.0',port),Handler,tls) if tls is not None else BoundedHTTPServer(('127.0.0.1',port),Handler)
-    server.agent_token=token
+    server.agent_credentials=credentials
     server.allowed_hosts={authority.lower()} if tls is not None else {'127.0.0.1:'+str(server.server_port),'localhost:'+str(server.server_port)}
-    server.sessions=Sessions(MemoryTools(store,projects,allow_write))
+    server.sessions=Sessions(credentials[0][2])
     return server
 
 def main():

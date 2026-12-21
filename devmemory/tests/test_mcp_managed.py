@@ -5,6 +5,7 @@ from server import Store
 from mcp_managed import start_managed
 
 TOKEN='agent_test_'+'C'*40
+EXTRA='agent_test_'+'D'*40
 class ManagedTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
@@ -23,24 +24,26 @@ class ManagedTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('openssl'),'openssl required for TLS fixture')
     def test_real_https_listener(self):
         subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',str(self.root/'mcp.key'),'-out',str(self.root/'mcp.crt')],check=True,capture_output=True,timeout=20)
-        managed,status=self.start(self.options)
+        managed,status=self.start(dict(self.options,mcp_agents=json.dumps([{'id':'reader','token':EXTRA,'projects':['alpha'],'allow_write':False}])))
         self.assertIsNotNone(managed);self.addCleanup(managed.close)
-        self.assertEqual(status['state'],'enabled');self.assertNotIn(TOKEN,json.dumps(status))
+        self.assertEqual(status['state'],'enabled');self.assertEqual(status['additional_agents'],1);self.assertNotIn(TOKEN,json.dumps(status));self.assertNotIn(EXTRA,json.dumps(status))
         ctx=ssl.create_default_context(cafile=str(self.root/'mcp.crt'))
         port=managed.server.server_port
         init={'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}}}
         def req(auth,host='localhost:8100'):
             conn=http.client.HTTPSConnection('localhost',port,context=ctx,timeout=4)
             headers={'Host':host,'Accept':'application/json, text/event-stream','Content-Type':'application/json'}
-            if auth:headers['Authorization']='Bearer '+TOKEN
+            if auth:headers['Authorization']='Bearer '+(auth if isinstance(auth,str) else TOKEN)
             try:
                 conn.request('POST','/mcp',json.dumps(init),headers)
                 r=conn.getresponse();r.read();return r.status
             finally:conn.close()
-        self.assertEqual(req(False),401);self.assertEqual(req(True,'wrong:8100'),403);self.assertEqual(req(True),200)
+        self.assertEqual(req(False),401);self.assertEqual(req(True,'wrong:8100'),403);self.assertEqual(req(True),200);self.assertEqual(req(EXTRA),200)
         plain=http.client.HTTPConnection('localhost',port,timeout=3)
         try:
             with self.assertRaises((OSError,http.client.HTTPException)):
                 plain.request('POST','/mcp',json.dumps(init));plain.getresponse()
         finally:plain.close()
         self.assertIsNone(self.start(self.options,TOKEN)[0])
+        for extra in ('not JSON','{}',json.dumps([{'id':'reader','token':TOKEN,'projects':['alpha'],'allow_write':False}])):
+            self.assertEqual(self.start(dict(self.options,mcp_agents=extra))[1]['state'],'configuration_error')

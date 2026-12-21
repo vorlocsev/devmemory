@@ -338,6 +338,11 @@ class Handler(BaseHTTPRequestHandler):
                 script=(Path(__file__).parent/'connect-codex.ps1').read_text(encoding='utf-8')
                 script=script.replace("[string]$Url = '__DEVMEMORY_URL__'","[string]$Url = 'https://"+authority+"/mcp'",1)
                 return self.send(200,script,'text/plain; charset=utf-8')
+            if path=='/api/mcp/activity':
+                if method!='GET': return self.send(405,{'error':'Method not allowed'})
+                admin=self.server.agent_admin
+                if admin is None: return self.send(409,{'error':'Managed MCP is not enabled'})
+                return self.send(200,admin.activity())
             if path in ('/api/mcp/agents','/api/mcp/agents/revoke'):
                 admin=self.server.agent_admin
                 if admin is None: return self.send(409,{'error':'Managed MCP is not enabled'})

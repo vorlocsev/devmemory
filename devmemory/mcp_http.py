@@ -1,9 +1,9 @@
 """Opt-in loopback Streamable HTTP MCP (legacy lifecycle, JSON responses only)."""
-import argparse, hashlib, hmac, json, os, re, secrets, threading, time, ssl
+import argparse, hashlib, hmac, json, os, re, secrets, threading, time, ssl, sqlite3
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from server import Store, BoundedHTTPServer, SLUG
-from mcp_server import Session, MemoryTools, MAX_LINE, dump
+from mcp_server import Session, MemoryTools, MAX_LINE, dump, READ_TOOLS, WRITE_TOOL
 
 HTTP_VERSIONS=('2025-11-25','2025-06-18','2025-03-26')
 MAX_SESSIONS=32
@@ -104,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
                 status,created,reply=self.server.sessions.create(msg,principal,tools)
                 return status,reply,created
             status,reply=self.server.sessions.dispatch(key,version,msg,delete=delete,principal=principal)
+            if self.server.audit is not None and msg is not None and msg.get('method')=='tools/call':
+                self.server.audit.record(self.server.agent_admin.label(principal),tools,msg,status,reply)
             return status,reply,None
     def session_headers(self):
         keys=self.headers.get_all('Mcp-Session-Id',[])
@@ -193,11 +195,54 @@ def make_http_server(store,port,token,projects,allow_write=False,*,tls=None,auth
     if tls is not None and not valid_authority(authority): raise ValueError('Invalid MCP host authority')
     server=TLSHTTPServer(('0.0.0.0',port),Handler,tls) if tls is not None else BoundedHTTPServer(('127.0.0.1',port),Handler)
     server.auth_lock=threading.RLock()
+    server.audit=None
     server.agent_credentials=credentials
     server.allowed_hosts={authority.lower()} if tls is not None else {'127.0.0.1:'+str(server.server_port),'localhost:'+str(server.server_port)}
     server.sessions=Sessions(credentials[0][2])
     return server
 
+
+
+class AgentAudit:
+    """Bounded, best-effort activity metadata, never arbitrary request content."""
+    LIMIT=1000
+    MAX_AGE=30*24*60*60
+    TOOL_NAMES=frozenset(t['name'] for t in READ_TOOLS+[WRITE_TOOL])
+    def __init__(self,store,clock=time.time):
+        self.store=store; self.clock=clock; self.lock=threading.Lock(); self.write_failed=False
+        with store.db() as c:
+            c.execute("""CREATE TABLE IF NOT EXISTS mcp_activity (
+                id INTEGER PRIMARY KEY, created INTEGER NOT NULL, agent TEXT NOT NULL,
+                tool TEXT NOT NULL, project TEXT NOT NULL, outcome TEXT NOT NULL)""")
+            self.prune(c,int(self.clock()))
+    def prune(self,c,now):
+        c.execute('DELETE FROM mcp_activity WHERE created<?',(now-self.MAX_AGE,))
+        c.execute('DELETE FROM mcp_activity WHERE id IN (SELECT id FROM mcp_activity ORDER BY id DESC LIMIT -1 OFFSET ?)',(self.LIMIT,))
+    def record(self,agent,tools,msg,status,reply):
+        params=msg.get('params')
+        params=params if isinstance(params,dict) else {}
+        name=params.get('name')
+        tool=name if isinstance(name,str) and name in self.TOOL_NAMES else 'unknown'
+        args=params.get('arguments')
+        candidate=args.get('project') if isinstance(args,dict) else None
+        project=candidate if isinstance(candidate,str) and candidate in tools.projects else ''
+        result=reply.get('result') if isinstance(reply,dict) else None
+        outcome='success' if status==200 and isinstance(result,dict) and result.get('isError') is False else ('rejected' if status!=200 else 'error')
+        with self.lock:
+            try:
+                now=int(self.clock())
+                with self.store.db() as c:
+                    c.execute('INSERT INTO mcp_activity(created,agent,tool,project,outcome) VALUES (?,?,?,?,?)',(now,agent,tool,project,outcome))
+                    self.prune(c,now)
+            except sqlite3.Error:
+                # The tool may already have completed. Do not retry it or mask its result.
+                self.write_failed=True
+    def recent(self):
+        with self.lock:
+            with self.store.db() as c:
+                self.prune(c,int(self.clock()))
+                rows=[dict(r) for r in c.execute('SELECT created,agent,tool,project,outcome FROM mcp_activity ORDER BY id DESC LIMIT 100')]
+            return {'rows':rows,'write_failed':self.write_failed}
 
 class AgentRegistry:
     """Admin-only persistent credentials; static HA credentials stay read-only here."""
@@ -224,6 +269,15 @@ class AgentRegistry:
                     names.add(name);digests.add(digest)
                     self.dynamic[name]=(digest,principal,MemoryTools(store,scope,write==1))
             self.publish()
+            server.audit=AgentAudit(store)
+            server.agent_admin=self
+    def label(self,principal):
+        # Called under the authorization lock. IDs are validated configuration metadata.
+        for name,(_,owner,_) in self.dynamic.items():
+            if owner==principal: return name
+        return principal
+    def activity(self):
+        return self.server.audit.recent()
     @staticmethod
     def validate(name,scope,write):
         if not isinstance(name,str) or not AGENT_PATTERN.fullmatch(name) or name=='legacy':

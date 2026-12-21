@@ -170,6 +170,7 @@ async function main(){
     assert.equal(await ip.locator('#agentsDownload').isDisabled(),false);
     assert.equal(await ip.locator('#agentsDownload').textContent(),'Скачать AGENTS.md');
     assert.equal(await ip.locator('#agentAdmin').isVisible(),false);
+    assert.equal(await ip.locator('#agentActivity').isVisible(),false);
     // Browser-only admin fixtures: real API authorization and revocation are tested separately.
     let agentList=[{id:'legacy',projects:['alpha-test'],allow_write:false,source:'configuration'}];
     const agentSecret='fixture-only-'+ 's'.repeat(43);
@@ -187,9 +188,14 @@ async function main(){
       assert.deepEqual(route.request().postDataJSON(),{id:'fixture-agent'});
       agentList=agentList.filter(a=>a.id!=='fixture-agent');return route.fulfill({json:{revoked:true}});
     });
+    await ip.route(origin+'/fixture-ingress/api/mcp/activity',route=>route.fulfill({json:{rows:[{created:1700000000,agent:'legacy',tool:'get_context',project:'alpha-test',outcome:'success'}],write_failed:true}}));
     await ip.reload();await visible(ip,'#workspace');await ready(ip);
     await ip.locator('[data-tab=integrations]').click();await visible(ip,'#agentAdmin');
     assert.equal(await ip.locator('#agentList button').count(),0);
+    await visible(ip,'#agentActivity');await ip.locator('#activityRefresh').click();await ready(ip);
+    assert.match(await ip.locator('#activityList').textContent(),/legacy · get_context/);
+    assert.match(await ip.locator('#activityList').textContent(),/alpha-test/);
+    await visible(ip,'#activityWarning');
     assert.equal(await ip.locator('#agentForm [name=allow_write]').isChecked(),false);
     await ip.locator('#agentForm [name=id]').fill('fixture-agent');
     await ip.locator('#agentForm [name=projects]').fill('alpha-test,beta_test');

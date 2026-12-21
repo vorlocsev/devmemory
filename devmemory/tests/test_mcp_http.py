@@ -2,7 +2,7 @@ import json, tempfile, threading, unittest, sys, http.client
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from server import Store
-from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE, agent_credentials, AgentRegistry
+from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE, agent_credentials, AgentRegistry, AgentAudit
 from mcp_server import MemoryTools
 
 TOKEN='agent_test_'+'A'*40
@@ -108,6 +108,31 @@ class HTTPMCPTests(unittest.TestCase):
         new={'Authorization':'Bearer '+replacement['token']}
         self.assertEqual(self.req(call('list_projects',{}),key,extra=new)[0],404)
         self.assertEqual(self.req(INIT,extra=extra)[0],401)
+    def test_activity_metadata_scope_and_bounds(self):
+        admin=AgentRegistry(self.store,self.server)
+        result=admin.create({'id':'audit-agent','projects':['beta'],'allow_write':True})
+        secret=result['token']; extra={'Authorization':'Bearer '+secret}
+        key=self.start(extra)
+        args={'project':'beta','kind':'decision','title':'private-title','body':'private-body'}
+        self.assertFalse(self.req(call('add_memory',args),key,extra=extra)[2]['result']['isError'])
+        self.assertTrue(self.req(call('get_context',{'project':'alpha'}),key,extra=extra)[2]['result']['isError'])
+        self.assertTrue(self.req(call(secret,{'project':secret}),key,extra=extra)[2]['result']['isError'])
+        self.assertEqual(self.req(call('list_projects',{}),key)[0],404)
+        rows=admin.activity()['rows']
+        self.assertEqual([(r['agent'],r['tool'],r['project'],r['outcome']) for r in rows],[
+            ('legacy','list_projects','','rejected'),('audit-agent','unknown','','error'),
+            ('audit-agent','get_context','','error'),('audit-agent','add_memory','beta','success')])
+        serialized=json.dumps(rows)
+        for value in (secret,key,'private-title','private-body','alpha'):
+            self.assertNotIn(value,serialized)
+        self.assertNotIn('mcp_activity',self.store.backup()['payload'])
+        now=[int(__import__('time').time())]
+        audit=AgentAudit(self.store,lambda:now[0]);audit.LIMIT=3
+        tools=MemoryTools(self.store,['beta'])
+        for _ in range(5):audit.record('audit-agent',tools,call('get_context',{'project':'beta'}),200,{'result':{'isError':False}})
+        self.assertEqual(len(audit.recent()['rows']),3)
+        now[0]+=audit.MAX_AGE+1
+        self.assertEqual(audit.recent()['rows'],[])
     def test_agent_configuration_validation(self):
         agent={'id':'writer','token':OTHER,'projects':['beta'],'allow_write':True}
         for invalid in [dict(agent,id='legacy'),dict(agent,token=TOKEN),dict(agent,projects=[]),dict(agent,projects=['beta','beta']),dict(agent,projects='beta'),dict(agent,allow_write=1),dict(agent,token='short'),dict(agent,unknown=True)]:

@@ -1,8 +1,9 @@
-import json, tempfile, threading, unittest, sys, http.client
+import json, tempfile, threading, unittest, sys, http.client, hashlib, sqlite3
+from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from server import Store
-from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE, agent_credentials, AgentRegistry, AgentAudit
+from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE, agent_credentials, AgentRegistry, AgentAudit, Handler
 from mcp_server import MemoryTools
 
 TOKEN='agent_test_'+'A'*40
@@ -108,6 +109,42 @@ class HTTPMCPTests(unittest.TestCase):
         new={'Authorization':'Bearer '+replacement['token']}
         self.assertEqual(self.req(call('list_projects',{}),key,extra=new)[0],404)
         self.assertEqual(self.req(INIT,extra=extra)[0],401)
+    def test_revocation_rechecked_at_dispatch_and_persisted(self):
+        admin=AgentRegistry(self.store,self.server)
+        result=admin.create({'id':'revoked','projects':['beta'],'allow_write':True})
+        secret=result['token']; extra={'Authorization':'Bearer '+secret}
+        key=self.start(extra)
+        # Model a request whose first authorization check completed before revoke,
+        # but whose body only became available afterwards.
+        handler=object.__new__(Handler)
+        handler.server=self.server; handler.digest=hashlib.sha256(secret.encode('ascii')).digest()
+        with self.server.auth_lock:
+            self.assertIsNotNone(handler.authenticate())
+        self.assertTrue(admin.revoke('revoked'))
+        args={'project':'beta','kind':'decision','title':'Not permitted','body':'Fixture'}
+        self.assertEqual(handler.execute(key,VERSION,call('add_memory',args)),(401,None,None))
+        self.assertEqual(handler.execute(None,VERSION,INIT),(401,None,None))
+        self.assertEqual(self.store.entries('beta'),[])
+        fresh=make_http_server(Store(self.store.path),0,TOKEN,['alpha'])
+        try:
+            reloaded=AgentRegistry(Store(self.store.path),fresh)
+            self.assertNotIn('revoked',[r['id'] for r in reloaded.list()])
+            handler.server=fresh
+            self.assertEqual(handler.execute(None,VERSION,INIT),(401,None,None))
+        finally: fresh.server_close()
+    def test_activity_failure_does_not_repeat_or_mask_write(self):
+        admin=AgentRegistry(self.store,self.server)
+        result=admin.create({'id':'writer-audit','projects':['beta'],'allow_write':True})
+        extra={'Authorization':'Bearer '+result['token']}
+        key=self.start(extra)
+        args={'project':'beta','kind':'decision','title':'Once','body':'Fixture'}
+        with patch.object(self.server.audit,'prune',side_effect=sqlite3.OperationalError('fixture')):
+            status,_,reply=self.req(call('add_memory',args),key,extra=extra)
+        self.assertEqual(status,200)
+        self.assertFalse(reply['result']['isError'])
+        self.assertEqual(len(self.store.entries('beta')),1)
+        self.assertTrue(admin.activity()['write_failed'])
+        self.assertEqual(admin.activity()['rows'],[])
     def test_activity_metadata_scope_and_bounds(self):
         admin=AgentRegistry(self.store,self.server)
         result=admin.create({'id':'audit-agent','projects':['beta'],'allow_write':True})

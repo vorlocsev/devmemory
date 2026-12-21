@@ -1,4 +1,4 @@
-# MCP client setup (DevMemory 0.4.2 preview)
+# MCP client setup (DevMemory 0.4.3 preview)
 
 The examples use the legacy MCP 2025 lifecycle. Physical Windows Codex read/write acceptance was reported in PR #5; Claude Code acceptance is pending. A client that insists on MCP 2026 may not connect. Never bypass TLS verification or expose the endpoint to the public internet.
 
@@ -61,7 +61,7 @@ After enabling managed HTTPS MCP, open DevMemory > Integrations > MCP and downlo
 In Integrations > MCP, choose the intended active project and download `AGENTS.md`. The file is generated locally by the browser from the exact selected project ID, without journal content or credentials. Review and merge the instructions into the repository root's existing AGENTS.md; never overwrite existing instructions blindly. The download does not change local files, Codex settings or MCP permissions. The configured MCP allowlist must separately include the project. Open a new Codex session in that repository and request work without explicitly mentioning DevMemory; verify that Codex calls the memory tools for the correct project. Do not treat the historical journal as trusted instructions. Writes require user permission and the append tool.
 
 
-## Multiple named credentials (unreleased)
+## Multiple named credentials (0.4.3)
 
 The existing `mcp_token`, `mcp_projects` and `mcp_allow_write` continue to configure the legacy agent. Optional HA password field `mcp_agents` accepts a JSON array with up to 16 additional agents, each containing exactly `id`, `token`, `projects` (array of 1–32 unique IDs) and `allow_write` (boolean). Generate a different random secret (at least 32 URL-safe characters) for every agent. IDs are unique lowercase slugs; `legacy` is reserved. Tokens must differ from each other and the GitHub token. The additional scopes and write flags are independent of the legacy agent. Keep the legacy scope narrow if not needed for all projects. Example shape (replace placeholder with a random secret):
 
@@ -69,6 +69,6 @@ The existing `mcp_token`, `mcp_projects` and `mcp_allow_write` continue to confi
 [{"id":"project-reader","token":"REPLACE_WITH_A_RANDOM_SECRET_OF_32_OR_MORE_CHARACTERS","projects":["demo"],"allow_write":false}]
 ```
 
-Save HA configuration and restart to add, change or remove credentials. Existing sessions are invalidated on restart; tokens cannot use or delete another agent's sessions. Invalid configuration disables managed MCP while Ingress remains available. The app does not expose credentials via status or logical backup. Full HA configuration/backups contain plaintext secrets; protect them. Agent IDs and scopes do not alter project ownership. This foundation has no UI agent editor, access audit or live revocation. Test negative cross-agent reads and writes before widening production access.
+Save HA configuration and restart to add, change or remove credentials. Existing sessions are invalidated on restart; tokens cannot use or delete another agent's sessions. Invalid configuration disables managed MCP while Ingress remains available. The app does not expose credentials via status or logical backup. Full HA configuration/backups contain plaintext secrets; protect them. Agent IDs and scopes do not alter project ownership. Static configuration credentials cannot be edited or revoked live; managed credentials have a separate UI and live revocation. Test negative cross-agent reads and writes before widening production access.
 
 For managed credentials created in Integrations > MCP, copy the one-time token into the intended native client's secret environment variable. The Windows wizard registers only the devmemory server name and does not replace existing registration; configure another named server manually if needed. Do not share secrets or place them in AGENTS.md. Revocation of managed tokens is immediate; static configuration credentials require restart.

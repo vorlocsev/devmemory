@@ -5,6 +5,8 @@
 
 - Optional vector index foundation: model fingerprint, project-local derived vectors, bounded batch/scan, finite normalized float32, deletion cascade and explicit rebuild. Tests use synthetic provider only; no model inference or public API enabled.
 
+- Optional local MiniLM provider with pinned official ARM64 INT8 ONNX and tokenizer checksums, CPU-only inference, 128-token truncation and mean pooling. Separate real-model native ARM64 CI; runtime dependencies not installed in the standard image. No automatic download or production search exposure.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

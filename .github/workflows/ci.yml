@@ -82,3 +82,26 @@ jobs:
           docker exec "$name" python -c "import time,urllib.request; time.sleep(2); assert urllib.request.urlopen('http://127.0.0.1:8099/health',timeout=10).status==200; r=urllib.request.Request('http://127.0.0.1:8099/api/projects',headers={'Authorization':'Bearer smoke-test-only-not-a-real-secret-0000'}); assert urllib.request.urlopen(r,timeout=10).read()==b'[]'"
           docker stop -t 15 "$name"
           test "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0
+
+  local-model-arm64:
+    # Native hosted ARM64, not Raspberry Pi and not the HA runtime image.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --only-binary=:all: -r devmemory/requirements-embeddings.txt
+      - name: Fetch pinned public model artifacts
+        run: |
+          set -eu
+          mkdir -p "${RUNNER_TEMP}/devmemory-model"
+          cd "${RUNNER_TEMP}/devmemory-model"
+          base=https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/resolve/ae06c001a2546bef168b9bf8f570ccb1a16aaa27
+          curl --fail --location --retry 2 --max-time 300 -o model_qint8_arm64.onnx "$base/onnx/model_qint8_arm64.onnx"
+          curl --fail --location --retry 2 --max-time 120 -o tokenizer.json "$base/tokenizer.json"
+          echo '783fea82d71a58179b830a4dbd2d58447e640609e98eedf9ffa12622d375a672  model_qint8_arm64.onnx' | sha256sum -c -
+          echo '2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8  tokenizer.json' | sha256sum -c -
+      - name: Real multilingual embedding acceptance
+        run: python devmemory/tests/local_model_acceptance.py --model-dir "${RUNNER_TEMP}/devmemory-model"

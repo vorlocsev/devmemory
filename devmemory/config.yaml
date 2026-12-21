@@ -1,5 +1,5 @@
 name: DevMemory
-version: '0.4.2'
+version: '0.4.3'
 slug: devmemory
 stage: experimental
 description: Local-first development memory with project journal and full-text search
@@ -29,6 +29,7 @@ options:
   mcp_projects: ''
   mcp_host: ''
   mcp_allow_write: false
+  mcp_agents: ''
 schema:
   github_token: password?
   mcp_enabled: bool
@@ -36,3 +37,4 @@ schema:
   mcp_projects: str?
   mcp_host: str?
   mcp_allow_write: bool
+  mcp_agents: password?

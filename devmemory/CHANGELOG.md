@@ -1,3 +1,10 @@
+# 0.4.3 — preview
+- Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
+- HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.
+- HA option mcp_agents (JSON); static changes require app restart. Admin REST API for additional managed credentials: generated random secret shown once, digest in SQLite, live revoke and session invalidation. Localized Ingress agent editor with one-time token display, explicit project selection by ID, default read-only, confirmation before revoke and no browser persistence. Bounded admin-only MCP activity view for authenticated tool calls, including errors and rejected sessions; no arguments or secrets. Latest 100 displayed, retain up to 1000 and prune after 30 days on startup/read/write. Best-effort recording with visible failure warning.
+
+- Regression checks for authorization recheck after revocation, restart persistence, admin-token separation and best-effort activity failure.
+
 # 0.4.2 — preview
 - Create a project, optional GitHub binding and opt-in polling schedule atomically in one form. No immediate API request, no overwrite of existing projects and no automatic MCP grant.
 - Browser, storage and HTTP regression tests cover setup, input validation, duplicate conflict and authorization.

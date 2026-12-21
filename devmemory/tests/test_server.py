@@ -121,7 +121,7 @@ class HTTPTests(unittest.TestCase):
     def test_health_mode(self):
         with urllib.request.urlopen('http://127.0.0.1:'+str(self.s.server_port)+'/health',timeout=3) as r:
             data=json.load(r)
-        self.assertEqual(data,{'status':'ok','version':'0.4.2','mode':'standalone'})
+        self.assertEqual(data,{'status':'ok','version':'0.4.3','mode':'standalone'})
     def test_backup_api_auth_and_restore(self):
         self.assertEqual(self.request('/api/backup',token=False),403)
         self.assertEqual(self.request('/api/restore',{},token=False),403)
@@ -138,6 +138,38 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/github/binding',{'project':'demo','repository':'https://example.com'},),400)
         self.assertEqual(self.request('/api/github/binding',{'project':'demo','repository':'owner/repo'}),200)
         self.assertEqual(self.request('/api/github/binding?project=demo'),200)
+    def test_agent_admin_api(self):
+        from mcp_http import AgentRegistry, make_http_server
+        path='/api/mcp/agents'
+        p={'id':'reader','projects':['demo'],'allow_write':False}
+        self.assertEqual(self.request(path),409)
+        self.s.store.add_project({'slug':'demo','name':'Demo'})
+        listener=make_http_server(self.s.store,0,'A'*40,['demo'])
+        self.addCleanup(listener.server_close)
+        self.s.agent_admin=AgentRegistry(self.s.store,listener)
+        self.assertEqual(self.request('/api/mcp/activity',token=False),403)
+        self.assertEqual(self.request('/api/mcp/activity'),200)
+        self.assertEqual(self.request('/api/mcp/activity',{}),405)
+        self.assertEqual(self.request(path,token=False),403)
+        self.assertEqual(self.request(path,p,token=False),403)
+        self.assertEqual(self.request(path,p,marker=False),400)
+        self.assertEqual(self.request(path,p),201)
+        self.assertEqual(self.request(path,p),400)
+        credential=self.s.agent_admin.create({'id':'agent-only','projects':['demo'],'allow_write':True})
+        # A scoped MCP bearer must never authorize the independent REST admin surface.
+        for endpoint,body in [(path,None),('/api/mcp/activity',None),(path,p),(path+'/revoke',{'id':'reader'}),('/api/backup',None)]:
+            req=urllib.request.Request('http://127.0.0.1:'+str(self.s.server_port)+endpoint,
+                data=json.dumps(body).encode() if body is not None else None,
+                headers={'Authorization':'Bearer '+credential['token'],'Content-Type':'application/json','X-DevMemory':'1'})
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(req,timeout=3)
+            self.assertEqual(err.exception.code,403)
+        self.assertIn('reader',[a['id'] for a in self.s.agent_admin.list()])
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'},token=False),403)
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'},marker=False),400)
+        self.assertEqual(self.request(path+'/revoke',{'id':'legacy'}),404)
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'}),200)
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'}),404)
     def test_codex_setup_download(self):
         path='/api/mcp/codex-setup'
         self.assertEqual(self.request(path,token=False),403)

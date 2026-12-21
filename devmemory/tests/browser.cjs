@@ -155,7 +155,7 @@ async function main(){
       const req=route.request(),u=new URL(req.url());
       assert.equal(req.headers().authorization,undefined,'browser must not send token in ingress mode');
       const target=u.pathname.slice('/fixture-ingress'.length)+u.search;
-      if(target==='/health')return route.fulfill({json:{status:'ok',version:'0.4.2',mode:'ingress'}});
+      if(target==='/health')return route.fulfill({json:{status:'ok',version:'0.4.3',mode:'ingress'}});
       const response=await route.fetch({url:origin+target,headers:{...req.headers(),authorization:'Bearer '+token}});
       return route.fulfill({response});
     });
@@ -169,6 +169,48 @@ async function main(){
     assert.equal(await ip.locator('#codexDownload').isDisabled(),true);
     assert.equal(await ip.locator('#agentsDownload').isDisabled(),false);
     assert.equal(await ip.locator('#agentsDownload').textContent(),'Скачать AGENTS.md');
+    assert.equal(await ip.locator('#agentAdmin').isVisible(),false);
+    assert.equal(await ip.locator('#agentActivity').isVisible(),false);
+    // Browser-only admin fixtures: real API authorization and revocation are tested separately.
+    let agentList=[{id:'legacy',projects:['alpha-test'],allow_write:false,source:'configuration'}];
+    const agentSecret='fixture-only-'+ 's'.repeat(43);
+    await ip.route(origin+'/fixture-ingress/api/mcp/status',route=>route.fulfill({json:{state:'enabled',authority:'localhost:8100',projects:['alpha-test'],allow_write:false}}));
+    await ip.route(origin+'/fixture-ingress/api/mcp/agents',async route=>{
+      const req=route.request();
+      assert.equal(req.headers().authorization,undefined);
+      if(req.method()==='GET')return route.fulfill({json:agentList});
+      assert.equal(req.headers()['x-devmemory'],'1');
+      assert.deepEqual(req.postDataJSON(),{id:'fixture-agent',projects:['alpha-test','beta_test'],allow_write:true});
+      const a={...req.postDataJSON(),source:'managed'};agentList.push(a);return route.fulfill({status:201,json:{...a,token:agentSecret}});
+    });
+    await ip.route(origin+'/fixture-ingress/api/mcp/agents/revoke',route=>{
+      assert.equal(route.request().headers()['x-devmemory'],'1');
+      assert.deepEqual(route.request().postDataJSON(),{id:'fixture-agent'});
+      agentList=agentList.filter(a=>a.id!=='fixture-agent');return route.fulfill({json:{revoked:true}});
+    });
+    await ip.route(origin+'/fixture-ingress/api/mcp/activity',route=>route.fulfill({json:{rows:[{created:1700000000,agent:'legacy',tool:'get_context',project:'alpha-test',outcome:'success'}],write_failed:true}}));
+    await ip.reload();await visible(ip,'#workspace');await ready(ip);
+    await ip.locator('[data-tab=integrations]').click();await visible(ip,'#agentAdmin');
+    assert.equal(await ip.locator('#agentList button').count(),0);
+    await visible(ip,'#agentActivity');await ip.locator('#activityRefresh').click();await ready(ip);
+    assert.match(await ip.locator('#activityList').textContent(),/legacy · get_context/);
+    assert.match(await ip.locator('#activityList').textContent(),/alpha-test/);
+    await visible(ip,'#activityWarning');
+    assert.equal(await ip.locator('#agentForm [name=allow_write]').isChecked(),false);
+    await ip.locator('#agentForm [name=id]').fill('fixture-agent');
+    await ip.locator('#agentForm [name=projects]').fill('alpha-test,beta_test');
+    await ip.locator('#agentForm [name=allow_write]').check();
+    await ip.locator('#agentForm button').click();await ready(ip);await visible(ip,'#agentSecretBox');
+    assert.equal(await ip.locator('#agentSecret').textContent(),agentSecret);
+    assert.equal(await ip.locator('#agentList button').count(),1);
+    assert.ok(!(await ip.locator('#agentList').textContent()).includes(agentSecret));
+    assert.equal(await ip.evaluate(secret=>JSON.stringify(localStorage).includes(secret)||JSON.stringify(sessionStorage).includes(secret),agentSecret),false);
+    await ip.locator('[data-tab=memory]').click();await ip.locator('[data-tab=integrations]').click();
+    assert.equal(await ip.locator('#agentSecret').textContent(),'');
+    assert.equal(await ip.locator('#agentSecretBox').isVisible(),false);
+    ip.once('dialog',d=>d.accept());await ip.locator('#agentList button').click();await ready(ip);
+    assert.equal(await ip.locator('#agentList button').count(),0);
+    assert.equal(await ip.locator('#agentSecret').textContent(),'');
     assert.deepEqual(ingressErrors,[]);await ing.close();
     console.log('PASS: simulated ingress path, automatic workspace, token hidden, navigation');
   }finally{

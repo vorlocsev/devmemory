@@ -77,6 +77,28 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.s.entries('alpha','q',mode='invalid')
         self.s.delete('alpha',exact)
         self.assertNotIn(exact,[r['id'] for r in self.s.entries('alpha','прошивка',mode='hybrid')])
+    def test_hybrid_deep_partial_and_dedup(self):
+        target=self.s.add(dict(self.entry(),title='Long record',body='padding '*700+' distinctivekeyword'))['id']
+        rows=self.s.entries('alpha','distinctivekeyword missingterm',mode='hybrid')
+        self.assertIn(target,[r['id'] for r in rows])
+        self.assertEqual(len(rows),len({r['id'] for r in rows}))
+    def test_hybrid_index_equivalence(self):
+        from hybrid_search import WordIndex,grams,words
+        corpus=['Проверка ядра прошивки','firmware kernel builder','ab abc abcd abcdef','repeated repeated repeat','ＦＩＲＭＷＡＲＥ café']
+        for field in corpus:
+            index=WordIndex(field)
+            candidates=set(words(field))
+            for q in ['проверкаа','провер','прошивкка','firmwre','firm','kernel','abcd','ab','repeat','cafe','none']:
+                g=grams(q)
+                expected=0.0
+                if any(w.startswith(q) for w in candidates): expected=1.0
+                elif len(q)>=4:
+                    for w in candidates:
+                        if len(w)<3:continue
+                        wg=grams(w);overlap=len(g&wg)
+                        if overlap>=2:expected=max(expected,2*overlap/(len(g)+len(wg)))
+                    if expected<0.5:expected=0.0
+                self.assertEqual(index.similarity(q,g),expected,(field,q))
     def test_project_isolation(self):
         self.s.add(self.entry()); self.assertEqual(self.s.entries('beta','ядра'),[])
     def test_persistence(self):

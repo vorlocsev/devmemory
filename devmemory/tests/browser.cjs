@@ -135,6 +135,7 @@ async function main(){
     assert.equal(await page.locator('#project').inputValue(),'gamma');
     assert.equal(await page.locator('#githubRepo').inputValue(),'owner/project');
     assert.equal(await page.locator('#githubInterval').inputValue(),'120');
+    await page.locator('[data-tab=settings]').click();await visible(page,'#disconnect');
     await page.locator('#disconnect').click();await visible(page,'#auth');
     await page.reload();await visible(page,'#auth');await ready(page);
     assert.equal(await page.locator('#lang').inputValue(),'ru');

@@ -5,6 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from local_minilm import LocalMiniLM
 from server import Store
 from vector_index import VectorIndex
+from semantic_search import fuse
 
 def main():
     parser=argparse.ArgumentParser()
@@ -38,6 +39,9 @@ def main():
             assert len(rows)==3 and {r['id'] for r in rows}==set(ids.values())
             assert rows[0]['id']==ids[expected], (expected,rows)
             assert all(math.isfinite(r['score']) for r in rows)
+            combined=fuse(store,index,'fixture',provider,query)
+            assert combined['rows'][0]['id']==ids[expected], (expected,combined['rows'])
+            assert combined['coverage']['indexed']==3
             results.append({'case':expected,'top1':True,'query_ms':round(elapsed,2)})
         print(json.dumps({'machine':platform.machine(),'model_id':provider.model_id,
             'model_load_ms':round(load_ms,2),'index_three_ms':round(index_ms,2),

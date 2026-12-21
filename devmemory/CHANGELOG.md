@@ -7,6 +7,8 @@
 
 - Optional local MiniLM provider with pinned official ARM64 INT8 ONNX and tokenizer checksums, CPU-only inference, 128-token truncation and mean pooling. Separate real-model native ARM64 CI; runtime dependencies not installed in the standard image. No automatic download or production search exposure.
 
+- Explicit Linux local CLI for status, bounded indexing, rank fusion and clearing derived vectors. Per-data-directory model-operation lock; no resident model, automatic download or server API yet. Provisional cosine cutoff; native ARM64 acceptance also checks combined ranking.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

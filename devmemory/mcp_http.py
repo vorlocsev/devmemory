@@ -31,6 +31,10 @@ class Sessions:
             key=secrets.token_urlsafe(32)
             self.items[key]=(session,version,self.clock(),principal)
             return 200,key,reply
+    def invalidate(self,principal):
+        with self.lock:
+            for key in list(self.items):
+                if self.items[key][3]==principal: del self.items[key]
     def dispatch(self,key,version,msg=None,delete=False,principal='legacy'):
         with self.lock:
             self.prune()
@@ -77,14 +81,30 @@ class Handler(BaseHTTPRequestHandler):
         token=values[0][7:]
         if not TOKEN_PATTERN.fullmatch(token):
             self.respond(401);return False
-        digest=hashlib.sha256(token.encode('ascii')).digest()
-        match=None
-        for expected,principal,tools in self.server.agent_credentials:
-            if hmac.compare_digest(digest,expected): match=(principal,tools)
+        self.digest=hashlib.sha256(token.encode('ascii')).digest()
+        with self.server.auth_lock:
+            match=self.authenticate()
         if match is None:
             self.respond(401);return False
-        self.principal,self.agent_tools=match
         return True
+    def authenticate(self):
+        # Caller holds auth_lock. Recheck after reading a potentially slow request body.
+        match=None
+        for expected,principal,tools in self.server.agent_credentials:
+            if hmac.compare_digest(self.digest,expected): match=(principal,tools)
+        return match
+    def execute(self,key,version,msg=None,delete=False):
+        # Serialize authorization and tool dispatch with credential revocation.
+        # Never hold this lock while reading or writing network data.
+        with self.server.auth_lock:
+            match=self.authenticate()
+            if match is None: return 401,None,None
+            principal,tools=match
+            if key is None:
+                status,created,reply=self.server.sessions.create(msg,principal,tools)
+                return status,reply,created
+            status,reply=self.server.sessions.dispatch(key,version,msg,delete=delete,principal=principal)
+            return status,reply,None
     def session_headers(self):
         keys=self.headers.get_all('Mcp-Session-Id',[])
         versions=self.headers.get_all('MCP-Protocol-Version',[])
@@ -111,10 +131,8 @@ class Handler(BaseHTTPRequestHandler):
             if not key:
                 if msg['method']!='initialize' or 'id' not in msg: return self.respond(400)
                 if version is not None and (not isinstance(msg.get('params'),dict) or version!=msg['params'].get('protocolVersion')): return self.respond(400)
-                status,created,reply=self.server.sessions.create(msg,self.principal,self.agent_tools)
-                return self.respond(status,reply,created)
-            status,reply=self.server.sessions.dispatch(key,version,msg,principal=self.principal)
-            return self.respond(status,reply)
+            status,reply,created=self.execute(key,version,msg)
+            return self.respond(status,reply,created)
         except (ValueError,UnicodeError,RecursionError): return self.respond(400)
         except TimeoutError: return self.respond(408)
     def session_method(self,delete=False):
@@ -122,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
         try: key,version=self.session_headers()
         except ValueError: return self.respond(400)
         if not key: return self.respond(400)
-        status,_=self.server.sessions.dispatch(key,version,delete=delete,principal=self.principal)
+        status,_,_=self.execute(key,version,delete=delete)
         return self.respond(status)
     def do_GET(self): self.session_method()
     def do_DELETE(self): self.session_method(True)
@@ -174,10 +192,86 @@ def make_http_server(store,port,token,projects,allow_write=False,*,tls=None,auth
     if (tls is None)!=(authority is None): raise ValueError('TLS and explicit authority must be configured together')
     if tls is not None and not valid_authority(authority): raise ValueError('Invalid MCP host authority')
     server=TLSHTTPServer(('0.0.0.0',port),Handler,tls) if tls is not None else BoundedHTTPServer(('127.0.0.1',port),Handler)
+    server.auth_lock=threading.RLock()
     server.agent_credentials=credentials
     server.allowed_hosts={authority.lower()} if tls is not None else {'127.0.0.1:'+str(server.server_port),'localhost:'+str(server.server_port)}
     server.sessions=Sessions(credentials[0][2])
     return server
+
+
+class AgentRegistry:
+    """Admin-only persistent credentials; static HA credentials stay read-only here."""
+    LIMIT=16
+    def __init__(self,store,server,forbidden_tokens=()):
+        self.store=store; self.server=server; self.static=server.agent_credentials
+        self.forbidden={hashlib.sha256(t.encode('utf-8')).digest() for t in forbidden_tokens if t}
+        self.dynamic={}
+        with server.auth_lock:
+            with store.db() as c:
+                c.execute("""CREATE TABLE IF NOT EXISTS mcp_agents (
+                    id TEXT PRIMARY KEY, principal TEXT UNIQUE NOT NULL, digest BLOB UNIQUE NOT NULL,
+                    projects TEXT NOT NULL, allow_write INTEGER NOT NULL CHECK(allow_write IN (0,1)))""")
+                rows=c.execute('SELECT * FROM mcp_agents LIMIT ?', (self.LIMIT+1,)).fetchall()
+                if len(rows)>self.LIMIT: raise ValueError('Too many managed agents')
+                names={name for _,name,_ in self.static}
+                digests={digest for digest,_,_ in self.static}|self.forbidden
+                for row in rows:
+                    name,principal,digest,projects,write=tuple(row)
+                    scope=json.loads(projects)
+                    self.validate(name,scope,write==1)
+                    if name in names or not isinstance(principal,str) or not re.fullmatch(r'managed:[a-f0-9]{32}',principal) or not isinstance(digest,bytes) or len(digest)!=32 or digest in digests or write not in (0,1):
+                        raise ValueError('Conflicting or invalid managed credential')
+                    names.add(name);digests.add(digest)
+                    self.dynamic[name]=(digest,principal,MemoryTools(store,scope,write==1))
+            self.publish()
+    @staticmethod
+    def validate(name,scope,write):
+        if not isinstance(name,str) or not AGENT_PATTERN.fullmatch(name) or name=='legacy':
+            raise ValueError('Invalid agent ID')
+        if not isinstance(scope,list) or not 1<=len(scope)<=32 or any(not isinstance(p,str) or not SLUG.fullmatch(p) for p in scope) or len(set(scope))!=len(scope) or type(write) is not bool:
+            raise ValueError('Explicit project allowlist and boolean write permission required')
+    def publish(self):
+        self.server.agent_credentials=self.static+tuple(self.dynamic.values())
+    @staticmethod
+    def metadata(name,tools,source):
+        return {'id':name,'projects':sorted(tools.projects),'allow_write':tools.allow_write,'source':source}
+    def list(self):
+        with self.server.auth_lock:
+            return [self.metadata(name,tools,'configuration') for _,name,tools in self.static]+[self.metadata(name,self.dynamic[name][2],'managed') for name in sorted(self.dynamic)]
+    def create(self,data):
+        if not isinstance(data,dict) or set(data)!={'id','projects','allow_write'}:
+            raise ValueError('Invalid agent fields')
+        name,scope,write=(data[k] for k in ('id','projects','allow_write'))
+        self.validate(name,scope,write)
+        with self.server.auth_lock:
+            if name in self.dynamic or any(name==x[1] for x in self.static):
+                raise ValueError('Agent ID already exists')
+            if len(self.dynamic)>=self.LIMIT: raise ValueError('Managed agent limit reached')
+            with self.store.db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                if any(not c.execute('SELECT 1 FROM projects WHERE slug=?',(p,)).fetchone() for p in scope):
+                    raise ValueError('Unknown project')
+                secret=secrets.token_urlsafe(32)
+                digest=hashlib.sha256(secret.encode('ascii')).digest()
+                if digest in self.forbidden or any(hmac.compare_digest(digest,x[0]) for x in self.server.agent_credentials):
+                    raise ValueError('Token collision; retry')
+                principal='managed:'+secrets.token_hex(16)
+                tools=MemoryTools(self.store,scope,write)
+                c.execute('INSERT INTO mcp_agents VALUES (?,?,?,?,?)',(name,principal,digest,json.dumps(scope),int(write)))
+            self.dynamic[name]=(digest,principal,tools)
+            self.publish()
+            return dict(self.metadata(name,tools,'managed'),token=secret)
+    def revoke(self,name):
+        if not isinstance(name,str) or not AGENT_PATTERN.fullmatch(name): raise ValueError('Invalid agent ID')
+        with self.server.auth_lock:
+            if name not in self.dynamic: return False
+            _,principal,_=self.dynamic[name]
+            with self.store.db() as c:
+                c.execute('DELETE FROM mcp_agents WHERE id=?',(name,))
+            del self.dynamic[name]
+            self.publish()
+            self.server.sessions.invalidate(principal)
+            return True
 
 def main():
     parser=argparse.ArgumentParser(description='Loopback-only MCP HTTP; use a trusted SSH tunnel for remote clients')

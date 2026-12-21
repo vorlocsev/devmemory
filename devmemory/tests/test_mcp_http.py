@@ -2,7 +2,7 @@ import json, tempfile, threading, unittest, sys, http.client
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from server import Store
-from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE, agent_credentials
+from mcp_http import make_http_server, Sessions, MAX_SESSIONS, SESSION_IDLE, agent_credentials, AgentRegistry
 from mcp_server import MemoryTools
 
 TOKEN='agent_test_'+'A'*40
@@ -77,6 +77,37 @@ class HTTPMCPTests(unittest.TestCase):
         self.assertEqual(self.req(read,a)[0],200)
         self.assertEqual(self.req(read,b,extra=extra)[0],200)
         self.assertEqual(self.req(INIT,extra={'Authorization':'Bearer '+'Z'*40})[0],401)
+    def test_managed_agent_create_revoke_and_persistence(self):
+        admin=AgentRegistry(self.store,self.server)
+        result=admin.create({'id':'dynamic','projects':['beta'],'allow_write':True})
+        secret=result['token']; extra={'Authorization':'Bearer '+secret}
+        self.assertNotIn(secret,json.dumps(admin.list()))
+        self.assertNotIn(secret,json.dumps(self.store.backup()))
+        with self.store.db() as c:
+            row=dict(c.execute('SELECT * FROM mcp_agents').fetchone())
+            self.assertNotIn(secret,str(row))
+            self.assertEqual(len(row['digest']),32)
+        key=self.start(extra)
+        self.assertFalse(self.req(call('get_context',{'project':'beta'}),key,extra=extra)[2]['result']['isError'])
+        self.assertTrue(self.req(call('get_context',{'project':'alpha'}),key,extra=extra)[2]['result']['isError'])
+        # Simulate fresh listener configuration over the existing SQLite file.
+        fresh=make_http_server(self.store,0,TOKEN,['alpha'])
+        try:
+            reloaded=AgentRegistry(self.store,fresh)
+            self.assertEqual(reloaded.list()[-1],{k:v for k,v in result.items() if k!='token'})
+            self.assertEqual(fresh.agent_credentials[-1][0],row['digest'])
+        finally: fresh.server_close()
+        with self.assertRaises(ValueError): admin.create({'id':'dynamic','projects':['alpha'],'allow_write':False})
+        with self.assertRaises(ValueError): admin.create({'id':'missing','projects':['unknown'],'allow_write':False})
+        self.assertFalse(admin.revoke('legacy'))
+        self.assertTrue(admin.revoke('dynamic'))
+        self.assertEqual(self.req(INIT,extra=extra)[0],401)
+        self.assertEqual(self.req(call('list_projects',{}),key,extra=extra)[0],401)
+        self.assertNotIn(key,self.server.sessions.items)
+        replacement=admin.create({'id':'dynamic','projects':['alpha'],'allow_write':False})
+        new={'Authorization':'Bearer '+replacement['token']}
+        self.assertEqual(self.req(call('list_projects',{}),key,extra=new)[0],404)
+        self.assertEqual(self.req(INIT,extra=extra)[0],401)
     def test_agent_configuration_validation(self):
         agent={'id':'writer','token':OTHER,'projects':['beta'],'allow_write':True}
         for invalid in [dict(agent,id='legacy'),dict(agent,token=TOKEN),dict(agent,projects=[]),dict(agent,projects=['beta','beta']),dict(agent,projects='beta'),dict(agent,allow_write=1),dict(agent,token='short'),dict(agent,unknown=True)]:

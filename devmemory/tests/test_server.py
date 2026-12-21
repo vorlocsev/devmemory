@@ -138,6 +138,25 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/github/binding',{'project':'demo','repository':'https://example.com'},),400)
         self.assertEqual(self.request('/api/github/binding',{'project':'demo','repository':'owner/repo'}),200)
         self.assertEqual(self.request('/api/github/binding?project=demo'),200)
+    def test_agent_admin_api(self):
+        from mcp_http import AgentRegistry, make_http_server
+        path='/api/mcp/agents'
+        p={'id':'reader','projects':['demo'],'allow_write':False}
+        self.assertEqual(self.request(path),409)
+        self.s.store.add_project({'slug':'demo','name':'Demo'})
+        listener=make_http_server(self.s.store,0,'A'*40,['demo'])
+        self.addCleanup(listener.server_close)
+        self.s.agent_admin=AgentRegistry(self.s.store,listener)
+        self.assertEqual(self.request(path,token=False),403)
+        self.assertEqual(self.request(path,p,token=False),403)
+        self.assertEqual(self.request(path,p,marker=False),400)
+        self.assertEqual(self.request(path,p),201)
+        self.assertEqual(self.request(path,p),400)
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'},token=False),403)
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'},marker=False),400)
+        self.assertEqual(self.request(path+'/revoke',{'id':'legacy'}),404)
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'}),200)
+        self.assertEqual(self.request(path+'/revoke',{'id':'reader'}),404)
     def test_codex_setup_download(self):
         path='/api/mcp/codex-setup'
         self.assertEqual(self.request(path,token=False),403)

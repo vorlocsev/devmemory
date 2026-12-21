@@ -38,6 +38,10 @@ class ManagedTests(unittest.TestCase):
                 conn.request('POST','/mcp',json.dumps(init),headers)
                 r=conn.getresponse();r.read();return r.status
             finally:conn.close()
+        new=managed.server.agent_admin.create({'id':'new-reader','projects':['alpha'],'allow_write':False})
+        self.assertEqual(req(new['token']),200)
+        self.assertTrue(managed.server.agent_admin.revoke('new-reader'))
+        self.assertEqual(req(new['token']),401)
         self.assertEqual(req(False),401);self.assertEqual(req(True,'wrong:8100'),403);self.assertEqual(req(True),200);self.assertEqual(req(EXTRA),200)
         plain=http.client.HTTPConnection('localhost',port,timeout=3)
         try:

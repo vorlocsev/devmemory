@@ -1,7 +1,7 @@
 """HA app-managed TLS MCP. Disabled by default; failures leave Ingress available."""
-import json, ssl, threading
+import json, ssl, threading, sqlite3
 from pathlib import Path
-from mcp_http import make_http_server, valid_authority
+from mcp_http import make_http_server, valid_authority, AgentRegistry
 
 DISABLED={'state':'disabled','projects':[],'allow_write':False}
 ERROR={'state':'configuration_error','projects':[],'allow_write':False}
@@ -43,7 +43,8 @@ def start_managed(store,data,github_token='',config_dir='/config',port=8100):
         context.minimum_version=ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(Path(config_dir)/'mcp.crt'),str(Path(config_dir)/'mcp.key'))
         server=make_http_server(store,port,token,projects,allow_write,tls=context,authority=authority,extra_agents=extra,forbidden_tokens=(github_token,))
+        server.agent_admin=AgentRegistry(store,server,(github_token,))
         return ManagedMCP(server),{'state':'enabled','projects':projects,'allow_write':allow_write,'authority':authority,'tls':True,'additional_agents':len(extra)}
-    except (OSError,ValueError,TypeError,RecursionError):
+    except (OSError,ValueError,TypeError,RecursionError,sqlite3.Error):
         if server: server.server_close()
         return None,dict(ERROR)

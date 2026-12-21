@@ -338,6 +338,17 @@ class Handler(BaseHTTPRequestHandler):
                 script=(Path(__file__).parent/'connect-codex.ps1').read_text(encoding='utf-8')
                 script=script.replace("[string]$Url = '__DEVMEMORY_URL__'","[string]$Url = 'https://"+authority+"/mcp'",1)
                 return self.send(200,script,'text/plain; charset=utf-8')
+            if path in ('/api/mcp/agents','/api/mcp/agents/revoke'):
+                admin=self.server.agent_admin
+                if admin is None: return self.send(409,{'error':'Managed MCP is not enabled'})
+                if method=='GET' and path=='/api/mcp/agents': return self.send(200,admin.list())
+                if method=='POST' and path=='/api/mcp/agents': return self.send(201,admin.create(self.read_json()))
+                if method=='POST' and path=='/api/mcp/agents/revoke':
+                    data=self.read_json()
+                    if set(data)!={'id'}: raise ValueError('Invalid agent fields')
+                    revoked=admin.revoke(data['id'])
+                    return self.send(200 if revoked else 404,{'revoked':revoked})
+                return self.send(405,{'error':'Method not allowed'})
             if method=='GET' and path=='/api/mcp/status':
                 return self.send(200,self.server.mcp_status)
             if method=='GET' and path=='/api/github/auth':
@@ -398,7 +409,7 @@ def make_server(host,port,data,mode,token='',github_token=''):
     if mode not in ('standalone','ingress'): raise ValueError('Invalid mode')
     if mode=='standalone' and len(token)<32: raise ValueError('Set DEVMEMORY_TOKEN (at least 32 characters)')
     fetcher=make_fetcher(github_token)
-    db=Store(Path(data)/'memory.sqlite3'); s=BoundedHTTPServer((host,port),Handler); s.store=db; s.backup_slot=threading.BoundedSemaphore(1); s.github_slot=threading.BoundedSemaphore(1); s.github_fetcher=fetcher; s.github_configured=bool(github_token); s.mcp_status={'state':'disabled','projects':[],'allow_write':False}; s.mode=mode; s.token=token; return s
+    db=Store(Path(data)/'memory.sqlite3'); s=BoundedHTTPServer((host,port),Handler); s.store=db; s.backup_slot=threading.BoundedSemaphore(1); s.github_slot=threading.BoundedSemaphore(1); s.github_fetcher=fetcher; s.github_configured=bool(github_token); s.mcp_status={'state':'disabled','projects':[],'allow_write':False}; s.agent_admin=None; s.mode=mode; s.token=token; return s
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--host',default=os.getenv('DEVMEMORY_HOST','127.0.0.1')); p.add_argument('--port',type=int,default=int(os.getenv('DEVMEMORY_PORT','8099'))); p.add_argument('--data',default=os.getenv('DEVMEMORY_DATA','./data')); p.add_argument('--mode',choices=['standalone','ingress'],default=os.getenv('DEVMEMORY_MODE','standalone')); a=p.parse_args()
@@ -409,6 +420,7 @@ def main():
     if a.mode=='ingress':
         from mcp_managed import start_managed
         managed,s.mcp_status=start_managed(s.store,a.data,github_token)
+        if managed: s.agent_admin=managed.server.agent_admin
         print('DevMemory MCP: '+s.mcp_status['state'],flush=True)
     stop_scheduler=threading.Event()
     s.store.recover_github()

@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from github_sync import GitHubError, normalize_repo, fetch_snapshot, load_token, make_fetcher
 from github_scheduler import SyncBusy, SyncDeferred, run_sync, scheduler_loop
+from hybrid_search import rank_hybrid
 
 VERSION='0.4.3'
 KINDS={'decision','evidence','blocker','plan','lesson','note'}
@@ -74,11 +75,15 @@ class Store:
             if not c.execute('SELECT 1 FROM projects WHERE slug=?',(p,)).fetchone(): raise ValueError('Unknown project')
             c.execute('INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?)',row); c.execute('INSERT INTO search_index VALUES (?,?,?,?)',(row[0],p,title,body))
         return {'id':row[0]}
-    def entries(self,project,query='',limit=PAGE_SIZE,offset=0):
+    def entries(self,project,query='',limit=PAGE_SIZE,offset=0,mode='exact'):
         if not SLUG.fullmatch(project): raise ValueError('Invalid project')
         if len(query)>500: raise ValueError('Query too long')
+        if mode not in ('exact','hybrid'): raise ValueError('Invalid search mode')
         with self.db() as c:
             if not c.execute('SELECT 1 FROM projects WHERE slug=?',(project,)).fetchone(): raise ValueError('Unknown project')
+            if query and mode=='hybrid':
+                c.execute('BEGIN')
+                return rank_hybrid(c,project,query,limit,offset)
             if query:
                 terms=re.findall(r'[^\W_]+',query,re.UNICODE)[:20]
                 if not terms: return []
@@ -383,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path.endswith('context'): return self.send(200,db.context(p),'text/plain; charset=utf-8')
                 offset=int(q.get('offset',['0'])[0]);
                 if not 0<=offset<=1000000: raise ValueError('Invalid offset')
-                return self.send(200,db.entries(p,q.get('q',[''])[0],offset=offset))
+                return self.send(200,db.entries(p,q.get('q',[''])[0],offset=offset,mode=q.get('mode',['exact'])[0]))
             if method=='POST' and path=='/api/delete':
                 d=self.read_json(); return self.send(200 if db.delete(field(d,'project',64),field(d,'id',32)) else 404,{'status':'processed'})
             return self.send(404,{'error':'Not found'})

@@ -1,3 +1,7 @@
+# Unreleased — 0.5.0 search foundation
+- Optional bounded approximate lexical search: exact FTS5 candidates, partial OR candidates and recent character-trigram matching. Default exact mode unchanged. No model or network dependency.
+- Available in web UI, REST and MCP search_memory. Project isolation and pagination retained. Not semantic embeddings.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

@@ -52,6 +52,14 @@ async function main(){
     assert.equal(await page.locator('#entries article').count(),1);
     await page.locator('#query').fill('nomatch');await page.locator('#searchForm button').click();await ready(page);
     assert.equal(await page.locator('#entries article').count(),0);
+    assert.equal(await page.locator('#searchMode').inputValue(),'exact');
+    await page.locator('#query').fill('проверкаа');await page.locator('#searchForm button').click();await ready(page);
+    assert.equal(await page.locator('#entries article').count(),0);
+    await page.locator('#searchMode').selectOption('hybrid');await ready(page);
+    await visible(page,'#hybridHint');
+    assert.equal(await page.locator('#entries article').count(),1);
+    await page.locator('#searchMode').selectOption('exact');await ready(page);
+    assert.equal(await page.locator('#entries article').count(),0);
     await createProject(page,'beta_test');
     assert.equal(await page.locator('#entries article').count(),0);
     await page.locator('#project').selectOption('alpha-test');await ready(page);

@@ -22,6 +22,12 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(len(tools.call('search_memory',{'project':'alpha','query':'провер'})['rows']),1)
         self.assertEqual(len(tools.call('get_blockers',{'project':'alpha'})['rows']),1)
         self.assertEqual(tools.call('get_decisions',{'project':'alpha'})['rows'],[])
+    def test_hybrid_scope_and_compatibility(self):
+        tools=MemoryTools(self.store,['alpha'])
+        self.assertEqual(tools.call('search_memory',{'project':'alpha','query':'проверкаа'})['rows'],[])
+        self.assertEqual(len(tools.call('search_memory',{'project':'alpha','query':'проверкаа','mode':'hybrid'})['rows']),1)
+        with self.assertRaises(ToolError):tools.call('search_memory',{'project':'beta','query':'Secret','mode':'hybrid'})
+        with self.assertRaises(ToolError):tools.call('search_memory',{'project':'alpha','mode':'invalid'})
     def test_append_never_verified(self):
         tools=MemoryTools(self.store,['alpha'],True)
         d=dict(project='alpha',kind='evidence',title='CI',body='Claim')

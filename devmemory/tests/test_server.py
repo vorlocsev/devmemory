@@ -56,6 +56,27 @@ class StorageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'4 MiB'): self.s.backup()
     def test_cyrillic_search(self):
         self.s.add(self.entry()); self.assertEqual(len(self.s.entries('alpha','провер ядра')),1)
+    def test_hybrid_search(self):
+        def add(project,title,body='fixture'):
+            return self.s.add(dict(project=project,kind='note',status='reported',title=title,body=body))['id']
+        exact=add('alpha','прошивка ядра')
+        typo=add('alpha','прошивка дисплея')
+        other=add('beta','прошивка ядра')
+        unrelated=add('alpha','network adapter')
+        self.assertEqual(self.s.entries('alpha','прошивка ядра')[0]['id'],exact)
+        rows=self.s.entries('alpha','прошивка ядра',mode='hybrid')
+        self.assertEqual(rows[0]['id'],exact)
+        self.assertIn(typo,[r['id'] for r in rows])
+        self.assertNotIn(other,[r['id'] for r in rows])
+        self.assertNotIn(unrelated,[r['id'] for r in rows])
+        self.assertEqual(self.s.entries('alpha','прошивкка'),[])
+        self.assertIn(exact,[r['id'] for r in self.s.entries('alpha','прошивкка',mode='hybrid')])
+        self.assertEqual(self.s.entries('alpha','прошивка ядра',limit=1,offset=1,mode='hybrid'),rows[1:2])
+        self.assertEqual(self.s.entries('alpha','***',mode='hybrid'),[])
+        self.assertEqual(self.s.entries('alpha','',mode='hybrid'),self.s.entries('alpha'))
+        with self.assertRaises(ValueError):self.s.entries('alpha','q',mode='invalid')
+        self.s.delete('alpha',exact)
+        self.assertNotIn(exact,[r['id'] for r in self.s.entries('alpha','прошивка',mode='hybrid')])
     def test_project_isolation(self):
         self.s.add(self.entry()); self.assertEqual(self.s.entries('beta','ядра'),[])
     def test_persistence(self):
@@ -197,6 +218,11 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/projects',dict(p,repository='other/repo')),409)
         self.assertEqual(self.s.store.github_binding('setup')['repository'],'owner/repo')
         self.assertEqual(self.s.store.github_settings('setup')['interval_minutes'],120)
+    def test_search_mode_api(self):
+        self.assertEqual(self.request('/api/projects',{'slug':'demo','name':'Demo'}),201)
+        self.assertEqual(self.request('/api/entries?project=demo&q=fixture&mode=hybrid'),200)
+        self.assertEqual(self.request('/api/entries?project=demo&q=fixture&mode=invalid'),400)
+        self.assertEqual(self.request('/api/entries?project=demo&q=fixture&mode=hybrid',token=False),403)
     def test_api_create(self):
         self.assertEqual(self.request('/api/projects',{'slug':'demo','name':'Demo'}),201);self.assertEqual(self.request('/api/projects'),200)
         self.assertEqual(self.request('/api/entries',{'project':'demo','kind':'note','status':'reported','title':'Hello','body':'World'}),201)

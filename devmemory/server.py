@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, parse_qs
 from github_sync import GitHubError, normalize_repo, fetch_snapshot, load_token, make_fetcher
 from github_scheduler import SyncBusy, SyncDeferred, run_sync, scheduler_loop
 from hybrid_search import rank_hybrid
+from semantic_service import SemanticService, SemanticBusy, SemanticUnavailable
 
 VERSION='0.4.3'
 KINDS={'decision','evidence','blocker','plan','lesson','note'}
@@ -334,6 +335,20 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Restore requires an empty database; existing data unchanged'})
                     return self.send(201,result)
                 finally: self.server.backup_slot.release()
+            if path in ('/api/semantic/status','/api/semantic/index','/api/semantic/search'):
+                command=path.rsplit('/',1)[-1]
+                if method!='POST':return self.send(405,{'error':'Method not allowed'})
+                body=self.read_json(8192)
+                SemanticService.validate(command,body)
+                service=self.server.semantic_service
+                if service is None:return self.send(409,{'error':'Semantic search is not enabled'})
+                if not any(p['slug']==body['project'] for p in db.projects()):
+                    return self.send(400,{'error':'Unknown project'})
+                try:return self.send(200,service.run(command,body))
+                except SemanticBusy:return self.send(503,{'error':'Local model operation busy'})
+                except SemanticUnavailable:return self.send(503,{'error':'Local model unavailable or timed out'})
+            if method=='GET' and path=='/api/semantic/config':
+                return self.send(200,{'enabled':self.server.semantic_service is not None})
             if method=='GET' and path=='/api/mcp/codex-setup':
                 status=self.server.mcp_status
                 if status['state']!='enabled': return self.send(409,{'error':'Enable managed HTTPS MCP first'})
@@ -415,17 +430,17 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         try: super().process_request_thread(request,address)
         finally: self.slots.release()
 
-def make_server(host,port,data,mode,token='',github_token=''):
+def make_server(host,port,data,mode,token='',github_token='',*,semantic_model_dir=None):
     if mode not in ('standalone','ingress'): raise ValueError('Invalid mode')
     if mode=='standalone' and len(token)<32: raise ValueError('Set DEVMEMORY_TOKEN (at least 32 characters)')
     fetcher=make_fetcher(github_token)
-    db=Store(Path(data)/'memory.sqlite3'); s=BoundedHTTPServer((host,port),Handler); s.store=db; s.backup_slot=threading.BoundedSemaphore(1); s.github_slot=threading.BoundedSemaphore(1); s.github_fetcher=fetcher; s.github_configured=bool(github_token); s.mcp_status={'state':'disabled','projects':[],'allow_write':False}; s.agent_admin=None; s.mode=mode; s.token=token; return s
+    db=Store(Path(data)/'memory.sqlite3'); s=BoundedHTTPServer((host,port),Handler); s.store=db; s.backup_slot=threading.BoundedSemaphore(1); s.github_slot=threading.BoundedSemaphore(1); s.github_fetcher=fetcher; s.github_configured=bool(github_token); s.mcp_status={'state':'disabled','projects':[],'allow_write':False}; s.agent_admin=None; s.semantic_service=SemanticService(data,semantic_model_dir) if semantic_model_dir and mode=='standalone' else None; s.mode=mode; s.token=token; return s
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--host',default=os.getenv('DEVMEMORY_HOST','127.0.0.1')); p.add_argument('--port',type=int,default=int(os.getenv('DEVMEMORY_PORT','8099'))); p.add_argument('--data',default=os.getenv('DEVMEMORY_DATA','./data')); p.add_argument('--mode',choices=['standalone','ingress'],default=os.getenv('DEVMEMORY_MODE','standalone')); a=p.parse_args()
     try: github_token=load_token(a.mode,a.data,os.environ)
     except ValueError as e: p.error(str(e))
-    s=make_server(a.host,a.port,a.data,a.mode,os.getenv('DEVMEMORY_TOKEN',''),github_token); print(f'DevMemory {VERSION}: {a.host}:{a.port} ({a.mode})',flush=True)
+    s=make_server(a.host,a.port,a.data,a.mode,os.getenv('DEVMEMORY_TOKEN',''),github_token,semantic_model_dir=os.getenv('DEVMEMORY_SEMANTIC_MODEL_DIR') or None); print(f'DevMemory {VERSION}: {a.host}:{a.port} ({a.mode})',flush=True)
     managed=None
     if a.mode=='ingress':
         from mcp_managed import start_managed

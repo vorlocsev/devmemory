@@ -9,6 +9,8 @@
 
 - Explicit Linux local CLI for status, bounded indexing, rank fusion and clearing derived vectors. Per-data-directory model-operation lock; no resident model, automatic download or server API yet. Provisional cosine cutoff; native ARM64 acceptance also checks combined ranking.
 
+- Experimental standalone admin REST bridge for semantic status, single-batch indexing and retrieval. Explicit model directory, isolated on-demand worker, one active operation, 60-second timeout, query on stdin and sanitized failures. HA Ingress and MCP remain disabled for semantic requests.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

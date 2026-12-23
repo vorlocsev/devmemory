@@ -161,6 +161,29 @@ class HTTPTests(unittest.TestCase):
         req=urllib.request.Request('http://127.0.0.1:'+str(self.s.server_port)+path, data=json.dumps(body).encode() if body is not None else None,headers=h)
         try: return urllib.request.urlopen(req,timeout=3).status
         except urllib.error.HTTPError as e: return e.code
+    def test_semantic_admin_api(self):
+        from unittest.mock import Mock
+        from semantic_service import SemanticBusy,SemanticUnavailable
+        path='/api/semantic/search'
+        data={'project':'demo','query':'kernel'}
+        self.assertEqual(self.request(path,data,token=False),403)
+        self.assertEqual(self.request(path,data,marker=False),400)
+        self.assertEqual(self.request(path,data),409)
+        self.assertEqual(self.request(path),405)
+        self.assertEqual(self.request(path,dict(data,model_dir='/tmp')),400)
+        self.assertEqual(self.request('/api/projects',{'slug':'demo','name':'Demo'}),201)
+        service=Mock()
+        self.s.semantic_service=service
+        self.assertEqual(self.request(path,dict(data,project='unknown')),400)
+        service.run.assert_not_called()
+        service.run.return_value={'project':'demo','rows':[]}
+        self.assertEqual(self.request(path,data),200)
+        service.run.assert_called_once_with('search',data)
+        service.run.side_effect=SemanticBusy()
+        self.assertEqual(self.request(path,data),503)
+        service.run.side_effect=SemanticUnavailable()
+        self.assertEqual(self.request(path,data),503)
+        self.assertEqual(self.request('/api/semantic/config',token=False),403)
     def test_health_mode(self):
         with urllib.request.urlopen('http://127.0.0.1:'+str(self.s.server_port)+'/health',timeout=3) as r:
             data=json.load(r)

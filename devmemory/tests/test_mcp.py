@@ -28,6 +28,30 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(len(tools.call('search_memory',{'project':'alpha','query':'проверкаа','mode':'hybrid'})['rows']),1)
         with self.assertRaises(ToolError):tools.call('search_memory',{'project':'beta','query':'Secret','mode':'hybrid'})
         with self.assertRaises(ToolError):tools.call('search_memory',{'project':'alpha','mode':'invalid'})
+    def test_opt_in_semantic_scope_budget_and_failures(self):
+        from unittest.mock import Mock
+        from semantic_service import SemanticBusy,SemanticUnavailable
+        from mcp_server import dump,MAX_RESULT
+        service=Mock()
+        tools=MemoryTools(self.store,['alpha'],semantic_service=service)
+        self.assertNotIn('search_semantic',MemoryTools(self.store,['alpha']).tools)
+        self.assertIn('search_semantic',tools.tools)
+        self.assertNotIn('add_memory',tools.tools)
+        self.assertNotIn('index',tools.tools)
+        for args in ({'project':'beta','query':'kernel'},{'project':'alpha','query':' '},{'project':'alpha','query':'q','model_dir':'/tmp'}):
+            with self.assertRaises(ToolError):tools.call('search_semantic',args)
+        service.run.assert_not_called()
+        service.run.return_value={'project':'alpha','coverage':{'indexed':1,'total':1},'rows':[{'project':'alpha','preview':'😀'*1000} for _ in range(10)]}
+        value=tools.call('search_semantic',{'project':'alpha','query':'kernel'})
+        self.assertTrue(value['truncated'])
+        self.assertLessEqual(len(dump(value)),MAX_RESULT)
+        self.assertEqual(value['coverage']['indexed'],1)
+        service.run.assert_called_once_with('search',{'project':'alpha','query':'kernel','limit':10})
+        service.run.return_value={'project':'alpha','rows':[{'project':'beta'}]}
+        with self.assertRaises(ToolError):tools.call('search_semantic',{'project':'alpha','query':'kernel'})
+        for error in (SemanticBusy(),SemanticUnavailable()):
+            service.run.side_effect=error
+            with self.assertRaises(ToolError):tools.call('search_semantic',{'project':'alpha','query':'kernel'})
     def test_append_never_verified(self):
         tools=MemoryTools(self.store,['alpha'],True)
         d=dict(project='alpha',kind='evidence',title='CI',body='Claim')

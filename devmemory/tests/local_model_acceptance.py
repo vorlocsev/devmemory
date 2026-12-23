@@ -6,6 +6,8 @@ from local_minilm import LocalMiniLM
 from server import Store
 from vector_index import VectorIndex
 from semantic_search import fuse
+from semantic_service import SemanticService
+from mcp_server import MemoryTools,ToolError
 
 def main():
     parser=argparse.ArgumentParser()
@@ -15,7 +17,7 @@ def main():
     provider=LocalMiniLM(args.model_dir)
     load_ms=(time.perf_counter()-start)*1000
     with tempfile.TemporaryDirectory() as temp:
-        store=Store(Path(temp)/'db')
+        store=Store(Path(temp)/'memory.sqlite3')
         for p in ('fixture','other'):store.add_project({'slug':p,'name':p})
         texts=[('kernel','Linux kernel compilation and device drivers'),
                ('backup','SQLite database backup and restore'),
@@ -43,7 +45,16 @@ def main():
             assert combined['rows'][0]['id']==ids[expected], (expected,combined['rows'])
             assert combined['coverage']['indexed']==3
             results.append({'case':expected,'top1':True,'query_ms':round(elapsed,2)})
-        print(json.dumps({'machine':platform.machine(),'model_id':provider.model_id,
+        model_id=provider.model_id
+        del provider
+        service=SemanticService(temp,args.model_dir)
+        tools=MemoryTools(store,['fixture'],semantic_service=service)
+        result=tools.call('search_semantic',{'project':'fixture','query':queries[0][1],'limit':3})
+        assert result['rows'][0]['id']==ids['kernel']
+        try:tools.call('search_semantic',{'project':'other','query':queries[0][1]})
+        except ToolError:pass
+        else:raise AssertionError('Cross-project MCP access')
+        print(json.dumps({'machine':platform.machine(),'model_id':model_id,'mcp_worker_top1':True,
             'model_load_ms':round(load_ms,2),'index_three_ms':round(index_ms,2),
             'peak_rss_kib_linux':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
             'cases':results},indent=2))

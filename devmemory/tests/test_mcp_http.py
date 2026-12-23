@@ -109,6 +109,36 @@ class HTTPMCPTests(unittest.TestCase):
         new={'Authorization':'Bearer '+replacement['token']}
         self.assertEqual(self.req(call('list_projects',{}),key,extra=new)[0],404)
         self.assertEqual(self.req(INIT,extra=extra)[0],401)
+    def test_semantic_opt_in_agent_scopes_and_audit(self):
+        from unittest.mock import Mock
+        service=Mock()
+        service.run.side_effect=lambda command,body:{'project':body['project'],'rows':[{'project':body['project'],'preview':'fixture'}]}
+        enabled=make_http_server(self.store,0,TOKEN,['alpha'],extra_agents=[
+            {'id':'writer','token':OTHER,'projects':['beta'],'allow_write':True}],semantic_service=service)
+        self.addCleanup(enabled.server_close)
+        admin=AgentRegistry(self.store,enabled)
+        dynamic=admin.create({'id':'semantic-reader','projects':['alpha'],'allow_write':False})
+        # Exercise actual HTTP requests on the separate opt-in listener.
+        original=self.server
+        thread=threading.Thread(target=enabled.serve_forever,daemon=True);thread.start()
+        self.server=enabled
+        try:
+            extra={'Authorization':'Bearer '+dynamic['token']}
+            key=self.start(extra)
+            tools=self.req({'jsonrpc':'2.0','id':3,'method':'tools/list'},key,extra=extra)[2]['result']['tools']
+            self.assertIn('search_semantic',[t['name'] for t in tools])
+            self.assertNotIn('add_memory',[t['name'] for t in tools])
+            self.assertTrue(self.req(call('search_semantic',{'project':'beta','query':'secret'}),key,extra=extra)[2]['result']['isError'])
+            service.run.assert_not_called()
+            self.assertFalse(self.req(call('search_semantic',{'project':'alpha','query':'kernel'}),key,extra=extra)[2]['result']['isError'])
+            service.run.assert_called_once_with('search',{'project':'alpha','query':'kernel','limit':10})
+            self.assertEqual(admin.activity()['rows'][0]['tool'],'search_semantic')
+            self.assertNotIn('kernel',json.dumps(admin.activity()))
+            self.assertTrue(admin.revoke('semantic-reader'))
+            self.assertEqual(self.req(call('search_semantic',{'project':'alpha','query':'kernel'}),key,extra=extra)[0],401)
+        finally:
+            self.server=original
+            enabled.shutdown();thread.join()
     def test_revocation_rechecked_at_dispatch_and_persisted(self):
         admin=AgentRegistry(self.store,self.server)
         result=admin.create({'id':'revoked','projects':['beta'],'allow_write':True})

@@ -11,6 +11,8 @@
 
 - Experimental standalone admin REST bridge for semantic status, single-batch indexing and retrieval. Explicit model directory, isolated on-demand worker, one active operation, 60-second timeout, query on stdin and sanitized failures. HA Ingress and MCP remain disabled for semantic requests.
 
+- Opt-in read-only `search_semantic` MCP tool for local stdio and loopback HTTP; scoped before worker launch, bounded result previews, sanitized worker failures, no index-management tool. Managed HA HTTPS remains disabled. Real ARM64 acceptance also exercises the MCP worker path.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

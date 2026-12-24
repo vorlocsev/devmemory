@@ -40,6 +40,7 @@ async function main(){
     await page.locator('#token').fill(token);
     await page.locator('#authForm button').click();await visible(page,'#workspace');await ready(page);
     assert.equal(await page.locator('#auth').isVisible(),false);
+    assert.equal(await page.locator('#semanticPanel').isVisible(),false);
     await createProject(page,'alpha-test');
     await page.locator('#newEntry').click();
     await page.locator('#entryForm [name=title]').fill('Проверка ядра');
@@ -154,6 +155,58 @@ async function main(){
     await context.close();
     console.log('PASS: standalone authentication, CRUD, Cyrillic FTS, isolation, export, locale/theme persistence, mobile layout');
 
+    // Browser-only semantic fixture, independent of real ARM64 model acceptance.
+    const semanticContext=await browser.newContext({locale:'en-US',viewport:{width:390,height:844}});
+    const sp=await semanticContext.newPage();const semanticErrors=[];sp.on('pageerror',err=>semanticErrors.push(err.message));
+    let indexCalls=0,searchCalls=0,failSearch=false;
+    await sp.route(origin+'/api/semantic/config',r=>r.fulfill({json:{enabled:true}}));
+    await sp.route(origin+'/api/semantic/status',r=>{
+      assert.equal(r.request().headers().authorization,'Bearer '+token);
+      assert.deepEqual(r.request().postDataJSON(),{project:'alpha-test'});
+      return r.fulfill({json:{project:'alpha-test',indexed:0,total:1,limit:2048,model:null}});
+    });
+    const coverage={project:'alpha-test',indexed:1,total:1,limit:2048,model:{dimensions:384,model_id:'a'.repeat(64)}};
+    await sp.route(origin+'/api/semantic/index',r=>{
+      assert.equal(r.request().headers()['x-devmemory'],'1');
+      assert.deepEqual(r.request().postDataJSON(),{project:'alpha-test'});
+      indexCalls++;return r.fulfill({json:coverage});
+    });
+    await sp.route(origin+'/api/semantic/search',r=>{
+      assert.equal(r.request().headers()['x-devmemory'],'1');
+      assert.deepEqual(r.request().postDataJSON(),{project:'alpha-test',query:'kernel',limit:10});
+      searchCalls++;
+      if(failSearch)return r.fulfill({status:503,json:{error:'Local model unavailable or timed out'}});
+      return r.fulfill({json:{project:'alpha-test',coverage,rows:[{project:'alpha-test',title:'Проверка ядра',kind:'note',status:'reported',semantic_rank:1,lexical_rank:null,preview:'<img src=x onerror=alert(1)>',source:'',sha:''}]}});
+    });
+    await sp.goto(origin+'/');await visible(sp,'#auth');await ready(sp);
+    await sp.locator('#token').fill(token);await sp.locator('#authForm button').click();await visible(sp,'#workspace');await ready(sp);
+    await visible(sp,'#semanticPanel');
+    assert.equal(indexCalls,0);assert.equal(searchCalls,0);
+    await sp.locator('#semanticStatus').click();await ready(sp);
+    assert.match(await sp.locator('#semanticCoverage').textContent(),/0 \/ 1/);
+    await sp.locator('#semanticIndex').click();await ready(sp);
+    assert.equal(indexCalls,1);
+    assert.match(await sp.locator('#semanticCoverage').textContent(),/1 \/ 1/);
+    await sp.locator('#semanticQuery').fill('kernel');await sp.locator('#semanticSubmit').click();await ready(sp);
+    assert.equal(searchCalls,1);
+    assert.match(await sp.locator('#semanticResults').textContent(),/Проверка ядра/);
+    assert.equal(await sp.locator('#semanticResults img').count(),0);
+    failSearch=true;
+    await sp.locator('#semanticSubmit').click();await ready(sp);
+    assert.match(await sp.locator('#status').textContent(),/Local model unavailable/);
+    assert.equal(await sp.locator('#semanticResults article').count(),0);
+    failSearch=false;
+    await sp.locator('#semanticSubmit').click();await ready(sp);
+    await sp.locator('#project').selectOption('beta_test');await ready(sp);
+    assert.equal(await sp.locator('#semanticQuery').inputValue(),'');
+    assert.equal(await sp.locator('#semanticResults article').count(),0);
+    assert.match(await sp.locator('#semanticCoverage').textContent(),/not checked/);
+    await sp.locator('#lang').selectOption('ru');
+    assert.equal(await sp.locator('#semanticSubmit').textContent(),'Искать по смыслу');
+    assert.ok(await sp.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+    assert.deepEqual(semanticErrors,[]);
+    await semanticContext.close();
+
     // Simulate the HA ingress path rewrite without weakening production authorization.
     // The browser must send no bearer token. The fixture injects one only upstream.
     const ing=await browser.newContext({locale:'ru-RU',viewport:{width:1280,height:800}});
@@ -169,6 +222,7 @@ async function main(){
     });
     await ip.goto(origin+'/fixture-ingress/');await visible(ip,'#workspace');await ready(ip);
     assert.equal(await ip.locator('#auth').isVisible(),false);
+    assert.equal(await ip.locator('#semanticPanel').isVisible(),false);
     assert.equal(await ip.locator('#disconnect').isVisible(),false);
     assert.match(await ip.locator('#entries').textContent(),/Проверка ядра/);
     assert.ok(await ip.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'no horizontal page overflow in desktop workspace');

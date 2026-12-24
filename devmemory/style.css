@@ -5,3 +5,5 @@
 .checkline{display:flex;align-items:center;gap:8px}.checkline input{width:auto;margin:0}#agentSecretBox{margin-top:16px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--soft)}#agentSecret{user-select:all;overflow-wrap:anywhere;white-space:pre-wrap}
 
 .search-mode{max-width:320px}#hybridHint{font-size:13px}
+
+#semanticPanel{margin:16px 0;background:var(--surface)}#semanticProgress{display:block;width:100%;margin:8px 0;accent-color:var(--accent)}#semanticForm{margin-top:12px}#semanticSubmit{margin-top:8px}#semanticResults article{padding:12px}

@@ -13,6 +13,8 @@
 
 - Opt-in read-only `search_semantic` MCP tool for local stdio and loopback HTTP; scoped before worker launch, bounded result previews, sanitized worker failures, no index-management tool. Managed HA HTTPS remains disabled. Real ARM64 acceptance also exercises the MCP worker path.
 
+- Optional semantic browser panel: explicit status, single-batch indexing and meaning search, index coverage, bounded read-only previews, Russian/English labels, sanitized text rendering and project-switch reset. Hidden by default when semantic REST is disabled. Browser tests use mocked model responses.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

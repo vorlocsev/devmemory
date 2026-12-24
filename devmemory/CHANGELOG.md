@@ -15,6 +15,8 @@
 
 - Optional semantic browser panel: explicit status, single-batch indexing and meaning search, index coverage, bounded read-only previews, Russian/English labels, sanitized text rendering and project-switch reset. Hidden by default when semantic REST is disabled. Browser tests use mocked model responses.
 
+- HA ARM64 opt-in semantic REST/UI integration: build-time isolated Python environment, manually provisioned pinned model files in app config, disabled by default, 768 MiB available-memory preflight and configuration status. Native offline image smoke added; HA HTTPS MCP not yet enabled. No hard RAM cap.
+
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.
 - HTTP sessions bound to the authenticated agent; cross-agent session access/deletion rejected. Token digests held in listener memory; no token returned by status.

@@ -13,11 +13,30 @@ TIMEOUT=60
 
 class SemanticBusy(Exception):pass
 class SemanticUnavailable(Exception):pass
+class SemanticMemoryLow(SemanticUnavailable):pass
+
+def memory_headroom():
+    """Best-effort Linux preflight, not a memory reservation or hard limit."""
+    try:
+        with open('/proc/meminfo',encoding='ascii') as stream:
+            available=next(int(line.split()[1])*1024 for line in stream if line.startswith('MemAvailable:'))
+        root=Path('/sys/fs/cgroup')
+        for limit_path,usage_path in ((root/'memory.max',root/'memory.current'),
+                (root/'memory/memory.limit_in_bytes',root/'memory/memory.usage_in_bytes')):
+            if limit_path.exists():
+                raw=limit_path.read_text(encoding='ascii').strip()
+                if raw!='max':
+                    available=min(available,max(0,int(raw)-int(usage_path.read_text(encoding='ascii').strip())))
+        return available
+    except (OSError,ValueError,StopIteration,IndexError):
+        return 0
 
 class SemanticService:
-    def __init__(self,data,model_dir):
+    def __init__(self,data,model_dir,*,python_executable=None,min_free_mib=0):
         self.data=Path(data).resolve()
         self.model_dir=Path(model_dir).resolve()
+        self.python_executable=str(python_executable or sys.executable)
+        self.min_free_mib=min_free_mib
         self.slot=threading.BoundedSemaphore(1)
     @staticmethod
     def validate(command,body):
@@ -36,6 +55,8 @@ class SemanticService:
         self.validate(command,body)
         if not self.slot.acquire(blocking=False):raise SemanticBusy()
         try:
+            if command!='status' and self.min_free_mib and memory_headroom()<self.min_free_mib*1024*1024:
+                raise SemanticMemoryLow()
             script=Path(__file__).resolve().with_name('semantic_worker.py')
             # No client-controlled executable, path, CLI flags or environment secrets.
             # Query text is passed via stdin, not the process command line.
@@ -43,7 +64,7 @@ class SemanticService:
             env={k:os.environ[k] for k in ('PATH','LANG','LC_ALL','SYSTEMROOT','TMPDIR') if k in os.environ}
             env['PYTHONDONTWRITEBYTECODE']='1'
             try:
-                result=subprocess.run([sys.executable,str(script),str(self.data),str(self.model_dir)],
+                result=subprocess.run([self.python_executable,str(script),str(self.data),str(self.model_dir)],
                     input=payload.encode('utf-8'),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                     env=env,timeout=TIMEOUT,check=False)
             except (OSError,subprocess.TimeoutExpired) as e:raise SemanticUnavailable() from e

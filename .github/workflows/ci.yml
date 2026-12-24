@@ -107,3 +107,17 @@ jobs:
           echo '2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8  tokenizer.json' | sha256sum -c -
       - name: Real multilingual embedding acceptance
         run: python devmemory/tests/local_model_acceptance.py --model-dir "${RUNNER_TEMP}/devmemory-model"
+      - name: Native ARM64 app image with opt-in offline inference
+        run: |
+          set -eu
+          docker build --build-arg BUILD_ARCH=aarch64 -t devmemory-model-smoke:local devmemory
+          data="$(mktemp -d)"
+          printf '%s\n' '{"semantic_enabled":true}' > "$data/options.json"
+          name=devmemory-model-smoke
+          trap 'docker logs "$name" || true; docker rm -f "$name" || true; rm -rf "$data"' EXIT
+          docker run -d --network none --name "$name" -v "$data:/data" -v "${RUNNER_TEMP}/devmemory-model:/config/embeddings:ro" -v "$PWD/devmemory/tests/managed_model_smoke.py:/app/managed_model_smoke.py:ro" devmemory-model-smoke:local
+          docker exec "$name" python -c "import time,urllib.request; time.sleep(2); assert urllib.request.urlopen('http://127.0.0.1:8099/health',timeout=10).status==200"
+          docker logs "$name" 2>&1 | grep 'DevMemory semantic: configured'
+          docker exec "$name" python /app/managed_model_smoke.py
+          docker stop -t 15 "$name"
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0

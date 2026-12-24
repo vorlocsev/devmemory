@@ -76,3 +76,7 @@ For managed credentials created in Integrations > MCP, copy the one-time token i
 ### Optional semantic MCP developer preview
 
 Native Linux stdio or loopback HTTP only: provision the verified model and dependencies separately, add `--semantic-model-dir /path/to/verified/model` to the adapter invocation. `search_semantic` is read-only and uses explicit project, query, optional limit. It does not create embeddings automatically. Run administrative indexing separately. Existing `search_memory` remains available; managed HA HTTPS does not expose semantic search yet. Set client request timeout to allow a cold model worker (up to 60 seconds). Never expose the loopback HTTP listener publicly.
+
+### Home Assistant ARM64 semantic MCP preview
+
+After provisioning the pinned local model, enable both app options `semantic_enabled` and `semantic_mcp_enabled`, restart, and reconnect the MCP client. The existing per-agent project allowlists apply to `search_semantic`; no agent receives index-management permissions. If disabled, missing configuration or low memory, use `search_memory` instead. Set client request timeout to accommodate a cold worker (up to 60 seconds). Existing HTTPS token and certificate setup does not change.

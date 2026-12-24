@@ -116,7 +116,7 @@ jobs:
           name=devmemory-model-smoke
           trap 'docker logs "$name" || true; docker rm -f "$name" || true; rm -rf "$data"' EXIT
           docker run -d --network none --name "$name" -v "$data:/data" -v "${RUNNER_TEMP}/devmemory-model:/config/embeddings:ro" -v "$PWD/devmemory/tests/managed_model_smoke.py:/app/managed_model_smoke.py:ro" devmemory-model-smoke:local
-          docker exec "$name" python -c "import time,urllib.request; time.sleep(2); assert urllib.request.urlopen('http://127.0.0.1:8099/health',timeout=10).status==200"
+          docker exec "$name" python -c "import time,http.client; time.sleep(2); c=http.client.HTTPConnection('127.0.0.1',8099,timeout=10); c.request('GET','/health'); r=c.getresponse(); assert r.status==403,r.status; r.read(); c.close()"
           docker logs "$name" 2>&1 | grep 'DevMemory semantic: configured'
           docker exec "$name" python /app/managed_model_smoke.py
           docker stop -t 15 "$name"

@@ -31,6 +31,7 @@ options:
   mcp_allow_write: false
   mcp_agents: ''
   semantic_enabled: false
+  semantic_mcp_enabled: false
 schema:
   github_token: password?
   mcp_enabled: bool
@@ -40,3 +41,4 @@ schema:
   mcp_allow_write: bool
   mcp_agents: password?
   semantic_enabled: bool
+  semantic_mcp_enabled: bool

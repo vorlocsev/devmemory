@@ -191,7 +191,6 @@ def agent_credentials(store,token,projects,allow_write,extra_agents=(),forbidden
     return tuple(credentials)
 
 def make_http_server(store,port,token,projects,allow_write=False,*,tls=None,authority=None,extra_agents=(),forbidden_tokens=(),semantic_service=None):
-    if tls is not None and semantic_service is not None:raise ValueError('Semantic MCP is currently loopback-only')
     credentials=agent_credentials(store,token,projects,allow_write,extra_agents,forbidden_tokens,semantic_service=semantic_service)
     if (tls is None)!=(authority is None): raise ValueError('TLS and explicit authority must be configured together')
     if tls is not None and not valid_authority(authority): raise ValueError('Invalid MCP host authority')

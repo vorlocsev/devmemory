@@ -2,7 +2,7 @@
 import argparse, json, sqlite3, sys
 from pathlib import Path
 from server import Store, VERSION, SLUG, KINDS, SHA
-from semantic_service import SemanticService, SemanticBusy, SemanticUnavailable
+from semantic_service import SemanticService, SemanticBusy, SemanticUnavailable, SemanticMemoryLow
 
 PROTOCOLS=('2025-11-25','2025-06-18','2025-03-26','2024-11-05')
 MAX_LINE=1024*1024
@@ -78,6 +78,7 @@ class MemoryTools:
             if not any(row['slug']==p for row in self.store.projects()):raise ToolError('Unknown project')
             try:value=self.semantic_service.run('search',dict(args,limit=args.get('limit',10)))
             except SemanticBusy:raise ToolError('Local model operation busy') from None
+            except SemanticMemoryLow:raise ToolError('Insufficient available memory for local model') from None
             except SemanticUnavailable:raise ToolError('Local model unavailable or timed out') from None
             # Bound serialized previews, retain coverage and disclose omitted rows.
             if not isinstance(value,dict) or value.get('project')!=p or not isinstance(value.get('rows'),list) or any(not isinstance(r,dict) or r.get('project')!=p for r in value['rows']):

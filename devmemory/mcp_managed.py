@@ -15,7 +15,7 @@ class ManagedMCP:
         self.server.server_close()
         self.thread.join(timeout=2)
 
-def start_managed(store,data,github_token='',config_dir='/config',port=8100):
+def start_managed(store,data,github_token='',config_dir='/config',port=8100,*,semantic_service=None):
     path=Path(data)/'options.json'
     if not path.exists(): return None,dict(DISABLED)
     server=None
@@ -27,6 +27,9 @@ def start_managed(store,data,github_token='',config_dir='/config',port=8100):
         enabled=options.get('mcp_enabled',False)
         if enabled is False: return None,dict(DISABLED)
         if enabled is not True: raise ValueError()
+        semantic_enabled=options.get('semantic_mcp_enabled',False)
+        # Invalid semantic configuration must not disable ordinary HTTPS MCP.
+        model_service=semantic_service if semantic_enabled is True else None
         token=options.get('mcp_token','')
         authority=options.get('mcp_host','')
         projects=options.get('mcp_projects','')
@@ -42,9 +45,9 @@ def start_managed(store,data,github_token='',config_dir='/config',port=8100):
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version=ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(Path(config_dir)/'mcp.crt'),str(Path(config_dir)/'mcp.key'))
-        server=make_http_server(store,port,token,projects,allow_write,tls=context,authority=authority,extra_agents=extra,forbidden_tokens=(github_token,))
+        server=make_http_server(store,port,token,projects,allow_write,tls=context,authority=authority,extra_agents=extra,forbidden_tokens=(github_token,),semantic_service=model_service)
         server.agent_admin=AgentRegistry(store,server,(github_token,))
-        return ManagedMCP(server),{'state':'enabled','projects':projects,'allow_write':allow_write,'authority':authority,'tls':True,'additional_agents':len(extra)}
+        return ManagedMCP(server),{'state':'enabled','projects':projects,'allow_write':allow_write,'authority':authority,'tls':True,'additional_agents':len(extra),'semantic_enabled':model_service is not None}
     except (OSError,ValueError,TypeError,RecursionError,sqlite3.Error):
         if server: server.server_close()
         return None,dict(ERROR)

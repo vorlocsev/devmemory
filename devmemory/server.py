@@ -448,7 +448,7 @@ def main():
         s.semantic_service,s.semantic_state=start_semantic(a.data)
         print('DevMemory semantic: '+s.semantic_state,flush=True)
         from mcp_managed import start_managed
-        managed,s.mcp_status=start_managed(s.store,a.data,github_token)
+        managed,s.mcp_status=start_managed(s.store,a.data,github_token,semantic_service=s.semantic_service)
         if managed: s.agent_admin=managed.server.agent_admin
         print('DevMemory MCP: '+s.mcp_status['state'],flush=True)
     stop_scheduler=threading.Event()

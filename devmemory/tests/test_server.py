@@ -56,6 +56,49 @@ class StorageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'4 MiB'): self.s.backup()
     def test_cyrillic_search(self):
         self.s.add(self.entry()); self.assertEqual(len(self.s.entries('alpha','провер ядра')),1)
+    def test_hybrid_search(self):
+        def add(project,title,body='fixture'):
+            return self.s.add(dict(project=project,kind='note',status='reported',title=title,body=body))['id']
+        exact=add('alpha','прошивка ядра')
+        typo=add('alpha','прошивка дисплея')
+        other=add('beta','прошивка ядра')
+        unrelated=add('alpha','network adapter')
+        self.assertEqual(self.s.entries('alpha','прошивка ядра')[0]['id'],exact)
+        rows=self.s.entries('alpha','прошивка ядра',mode='hybrid')
+        self.assertEqual(rows[0]['id'],exact)
+        self.assertIn(typo,[r['id'] for r in rows])
+        self.assertNotIn(other,[r['id'] for r in rows])
+        self.assertNotIn(unrelated,[r['id'] for r in rows])
+        self.assertEqual(self.s.entries('alpha','прошивкка'),[])
+        self.assertIn(exact,[r['id'] for r in self.s.entries('alpha','прошивкка',mode='hybrid')])
+        self.assertEqual(self.s.entries('alpha','прошивка ядра',limit=1,offset=1,mode='hybrid'),rows[1:2])
+        self.assertEqual(self.s.entries('alpha','***',mode='hybrid'),[])
+        self.assertEqual(self.s.entries('alpha','',mode='hybrid'),self.s.entries('alpha'))
+        with self.assertRaises(ValueError):self.s.entries('alpha','q',mode='invalid')
+        self.s.delete('alpha',exact)
+        self.assertNotIn(exact,[r['id'] for r in self.s.entries('alpha','прошивка',mode='hybrid')])
+    def test_hybrid_deep_partial_and_dedup(self):
+        target=self.s.add(dict(self.entry(),title='Long record',body='padding '*700+' distinctivekeyword'))['id']
+        rows=self.s.entries('alpha','distinctivekeyword missingterm',mode='hybrid')
+        self.assertIn(target,[r['id'] for r in rows])
+        self.assertEqual(len(rows),len({r['id'] for r in rows}))
+    def test_hybrid_index_equivalence(self):
+        from hybrid_search import WordIndex,grams,words
+        corpus=['Проверка ядра прошивки','firmware kernel builder','ab abc abcd abcdef','repeated repeated repeat','ＦＩＲＭＷＡＲＥ café']
+        for field in corpus:
+            index=WordIndex(field)
+            candidates=set(words(field))
+            for q in ['проверкаа','провер','прошивкка','firmwre','firm','kernel','abcd','ab','repeat','cafe','none']:
+                g=grams(q)
+                expected=0.0
+                if any(w.startswith(q) for w in candidates): expected=1.0
+                elif len(q)>=4:
+                    for w in candidates:
+                        if len(w)<3:continue
+                        wg=grams(w);overlap=len(g&wg)
+                        if overlap>=2:expected=max(expected,2*overlap/(len(g)+len(wg)))
+                    if expected<0.5:expected=0.0
+                self.assertEqual(index.similarity(q,g),expected,(field,q))
     def test_project_isolation(self):
         self.s.add(self.entry()); self.assertEqual(self.s.entries('beta','ядра'),[])
     def test_persistence(self):
@@ -118,10 +161,33 @@ class HTTPTests(unittest.TestCase):
         req=urllib.request.Request('http://127.0.0.1:'+str(self.s.server_port)+path, data=json.dumps(body).encode() if body is not None else None,headers=h)
         try: return urllib.request.urlopen(req,timeout=3).status
         except urllib.error.HTTPError as e: return e.code
+    def test_semantic_admin_api(self):
+        from unittest.mock import Mock
+        from semantic_service import SemanticBusy,SemanticUnavailable
+        path='/api/semantic/search'
+        data={'project':'demo','query':'kernel'}
+        self.assertEqual(self.request(path,data,token=False),403)
+        self.assertEqual(self.request(path,data,marker=False),400)
+        self.assertEqual(self.request(path,data),409)
+        self.assertEqual(self.request(path),405)
+        self.assertEqual(self.request(path,dict(data,model_dir='/tmp')),400)
+        self.assertEqual(self.request('/api/projects',{'slug':'demo','name':'Demo'}),201)
+        service=Mock()
+        self.s.semantic_service=service
+        self.assertEqual(self.request(path,dict(data,project='unknown')),400)
+        service.run.assert_not_called()
+        service.run.return_value={'project':'demo','rows':[]}
+        self.assertEqual(self.request(path,data),200)
+        service.run.assert_called_once_with('search',data)
+        service.run.side_effect=SemanticBusy()
+        self.assertEqual(self.request(path,data),503)
+        service.run.side_effect=SemanticUnavailable()
+        self.assertEqual(self.request(path,data),503)
+        self.assertEqual(self.request('/api/semantic/config',token=False),403)
     def test_health_mode(self):
         with urllib.request.urlopen('http://127.0.0.1:'+str(self.s.server_port)+'/health',timeout=3) as r:
             data=json.load(r)
-        self.assertEqual(data,{'status':'ok','version':'0.4.3','mode':'standalone'})
+        self.assertEqual(data,{'status':'ok','version':'0.5.0','mode':'standalone'})
     def test_backup_api_auth_and_restore(self):
         self.assertEqual(self.request('/api/backup',token=False),403)
         self.assertEqual(self.request('/api/restore',{},token=False),403)
@@ -197,6 +263,11 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/projects',dict(p,repository='other/repo')),409)
         self.assertEqual(self.s.store.github_binding('setup')['repository'],'owner/repo')
         self.assertEqual(self.s.store.github_settings('setup')['interval_minutes'],120)
+    def test_search_mode_api(self):
+        self.assertEqual(self.request('/api/projects',{'slug':'demo','name':'Demo'}),201)
+        self.assertEqual(self.request('/api/entries?project=demo&q=fixture&mode=hybrid'),200)
+        self.assertEqual(self.request('/api/entries?project=demo&q=fixture&mode=invalid'),400)
+        self.assertEqual(self.request('/api/entries?project=demo&q=fixture&mode=hybrid',token=False),403)
     def test_api_create(self):
         self.assertEqual(self.request('/api/projects',{'slug':'demo','name':'Demo'}),201);self.assertEqual(self.request('/api/projects'),200)
         self.assertEqual(self.request('/api/entries',{'project':'demo','kind':'note','status':'reported','title':'Hello','body':'World'}),201)

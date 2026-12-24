@@ -6,8 +6,10 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from github_sync import GitHubError, normalize_repo, fetch_snapshot, load_token, make_fetcher
 from github_scheduler import SyncBusy, SyncDeferred, run_sync, scheduler_loop
+from hybrid_search import rank_hybrid
+from semantic_service import SemanticService, SemanticBusy, SemanticUnavailable, SemanticMemoryLow
 
-VERSION='0.4.3'
+VERSION='0.5.0'
 KINDS={'decision','evidence','blocker','plan','lesson','note'}
 STATES={'verified','reported','proposed','unknown'}
 SLUG=re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
@@ -74,11 +76,15 @@ class Store:
             if not c.execute('SELECT 1 FROM projects WHERE slug=?',(p,)).fetchone(): raise ValueError('Unknown project')
             c.execute('INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?)',row); c.execute('INSERT INTO search_index VALUES (?,?,?,?)',(row[0],p,title,body))
         return {'id':row[0]}
-    def entries(self,project,query='',limit=PAGE_SIZE,offset=0):
+    def entries(self,project,query='',limit=PAGE_SIZE,offset=0,mode='exact'):
         if not SLUG.fullmatch(project): raise ValueError('Invalid project')
         if len(query)>500: raise ValueError('Query too long')
+        if mode not in ('exact','hybrid'): raise ValueError('Invalid search mode')
         with self.db() as c:
             if not c.execute('SELECT 1 FROM projects WHERE slug=?',(project,)).fetchone(): raise ValueError('Unknown project')
+            if query and mode=='hybrid':
+                c.execute('BEGIN')
+                return rank_hybrid(c,project,query,limit,offset)
             if query:
                 terms=re.findall(r'[^\W_]+',query,re.UNICODE)[:20]
                 if not terms: return []
@@ -329,6 +335,21 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Restore requires an empty database; existing data unchanged'})
                     return self.send(201,result)
                 finally: self.server.backup_slot.release()
+            if path in ('/api/semantic/status','/api/semantic/index','/api/semantic/search'):
+                command=path.rsplit('/',1)[-1]
+                if method!='POST':return self.send(405,{'error':'Method not allowed'})
+                body=self.read_json(8192)
+                SemanticService.validate(command,body)
+                service=self.server.semantic_service
+                if service is None:return self.send(409,{'error':'Semantic search is not enabled'})
+                if not any(p['slug']==body['project'] for p in db.projects()):
+                    return self.send(400,{'error':'Unknown project'})
+                try:return self.send(200,service.run(command,body))
+                except SemanticBusy:return self.send(503,{'error':'Local model operation busy'})
+                except SemanticMemoryLow:return self.send(503,{'error':'Insufficient available memory for local model'})
+                except SemanticUnavailable:return self.send(503,{'error':'Local model unavailable or timed out'})
+            if method=='GET' and path=='/api/semantic/config':
+                return self.send(200,{'enabled':self.server.semantic_service is not None,'state':self.server.semantic_state})
             if method=='GET' and path=='/api/mcp/codex-setup':
                 status=self.server.mcp_status
                 if status['state']!='enabled': return self.send(409,{'error':'Enable managed HTTPS MCP first'})
@@ -383,7 +404,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path.endswith('context'): return self.send(200,db.context(p),'text/plain; charset=utf-8')
                 offset=int(q.get('offset',['0'])[0]);
                 if not 0<=offset<=1000000: raise ValueError('Invalid offset')
-                return self.send(200,db.entries(p,q.get('q',[''])[0],offset=offset))
+                return self.send(200,db.entries(p,q.get('q',[''])[0],offset=offset,mode=q.get('mode',['exact'])[0]))
             if method=='POST' and path=='/api/delete':
                 d=self.read_json(); return self.send(200 if db.delete(field(d,'project',64),field(d,'id',32)) else 404,{'status':'processed'})
             return self.send(404,{'error':'Not found'})
@@ -410,21 +431,24 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         try: super().process_request_thread(request,address)
         finally: self.slots.release()
 
-def make_server(host,port,data,mode,token='',github_token=''):
+def make_server(host,port,data,mode,token='',github_token='',*,semantic_model_dir=None):
     if mode not in ('standalone','ingress'): raise ValueError('Invalid mode')
     if mode=='standalone' and len(token)<32: raise ValueError('Set DEVMEMORY_TOKEN (at least 32 characters)')
     fetcher=make_fetcher(github_token)
-    db=Store(Path(data)/'memory.sqlite3'); s=BoundedHTTPServer((host,port),Handler); s.store=db; s.backup_slot=threading.BoundedSemaphore(1); s.github_slot=threading.BoundedSemaphore(1); s.github_fetcher=fetcher; s.github_configured=bool(github_token); s.mcp_status={'state':'disabled','projects':[],'allow_write':False}; s.agent_admin=None; s.mode=mode; s.token=token; return s
+    db=Store(Path(data)/'memory.sqlite3'); s=BoundedHTTPServer((host,port),Handler); s.store=db; s.backup_slot=threading.BoundedSemaphore(1); s.github_slot=threading.BoundedSemaphore(1); s.github_fetcher=fetcher; s.github_configured=bool(github_token); s.mcp_status={'state':'disabled','projects':[],'allow_write':False}; s.agent_admin=None; s.semantic_service=SemanticService(data,semantic_model_dir) if semantic_model_dir and mode=='standalone' else None; s.semantic_state='configured' if s.semantic_service is not None else 'disabled'; s.mode=mode; s.token=token; return s
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--host',default=os.getenv('DEVMEMORY_HOST','127.0.0.1')); p.add_argument('--port',type=int,default=int(os.getenv('DEVMEMORY_PORT','8099'))); p.add_argument('--data',default=os.getenv('DEVMEMORY_DATA','./data')); p.add_argument('--mode',choices=['standalone','ingress'],default=os.getenv('DEVMEMORY_MODE','standalone')); a=p.parse_args()
     try: github_token=load_token(a.mode,a.data,os.environ)
     except ValueError as e: p.error(str(e))
-    s=make_server(a.host,a.port,a.data,a.mode,os.getenv('DEVMEMORY_TOKEN',''),github_token); print(f'DevMemory {VERSION}: {a.host}:{a.port} ({a.mode})',flush=True)
+    s=make_server(a.host,a.port,a.data,a.mode,os.getenv('DEVMEMORY_TOKEN',''),github_token,semantic_model_dir=os.getenv('DEVMEMORY_SEMANTIC_MODEL_DIR') or None); print(f'DevMemory {VERSION}: {a.host}:{a.port} ({a.mode})',flush=True)
     managed=None
     if a.mode=='ingress':
+        from semantic_managed import start_semantic
+        s.semantic_service,s.semantic_state=start_semantic(a.data)
+        print('DevMemory semantic: '+s.semantic_state,flush=True)
         from mcp_managed import start_managed
-        managed,s.mcp_status=start_managed(s.store,a.data,github_token)
+        managed,s.mcp_status=start_managed(s.store,a.data,github_token,semantic_service=s.semantic_service)
         if managed: s.agent_admin=managed.server.agent_admin
         print('DevMemory MCP: '+s.mcp_status['state'],flush=True)
     stop_scheduler=threading.Event()

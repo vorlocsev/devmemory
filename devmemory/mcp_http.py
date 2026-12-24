@@ -3,7 +3,8 @@ import argparse, hashlib, hmac, json, os, re, secrets, threading, time, ssl, sql
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from server import Store, BoundedHTTPServer, SLUG
-from mcp_server import Session, MemoryTools, MAX_LINE, dump, READ_TOOLS, WRITE_TOOL
+from mcp_server import Session, MemoryTools, MAX_LINE, dump, READ_TOOLS, WRITE_TOOL, SEMANTIC_TOOL
+from semantic_service import SemanticService
 
 HTTP_VERSIONS=('2025-11-25','2025-06-18','2025-03-26')
 MAX_SESSIONS=32
@@ -168,7 +169,7 @@ class TLSHTTPServer(BoundedHTTPServer):
         # TLS disconnects and malformed clients do not expose credentials or stack traces.
         pass
 
-def agent_credentials(store,token,projects,allow_write,extra_agents=(),forbidden_tokens=()):
+def agent_credentials(store,token,projects,allow_write,extra_agents=(),forbidden_tokens=(),*,semantic_service=None):
     if not isinstance(extra_agents,(list,tuple)) or len(extra_agents)>MAX_EXTRA_AGENTS:
         raise ValueError('Invalid agent configuration')
     credentials=[]; names=set(); digests=set()
@@ -186,16 +187,17 @@ def agent_credentials(store,token,projects,allow_write,extra_agents=(),forbidden
         digest=hashlib.sha256(secret.encode('ascii')).digest()
         if digest in digests: raise ValueError('Duplicate agent token')
         names.add(name);digests.add(digest)
-        credentials.append((digest,name,MemoryTools(store,scope,write)))
+        credentials.append((digest,name,MemoryTools(store,scope,write,semantic_service=semantic_service)))
     return tuple(credentials)
 
-def make_http_server(store,port,token,projects,allow_write=False,*,tls=None,authority=None,extra_agents=(),forbidden_tokens=()):
-    credentials=agent_credentials(store,token,projects,allow_write,extra_agents,forbidden_tokens)
+def make_http_server(store,port,token,projects,allow_write=False,*,tls=None,authority=None,extra_agents=(),forbidden_tokens=(),semantic_service=None):
+    credentials=agent_credentials(store,token,projects,allow_write,extra_agents,forbidden_tokens,semantic_service=semantic_service)
     if (tls is None)!=(authority is None): raise ValueError('TLS and explicit authority must be configured together')
     if tls is not None and not valid_authority(authority): raise ValueError('Invalid MCP host authority')
     server=TLSHTTPServer(('0.0.0.0',port),Handler,tls) if tls is not None else BoundedHTTPServer(('127.0.0.1',port),Handler)
     server.auth_lock=threading.RLock()
     server.audit=None
+    server.semantic_service=semantic_service
     server.agent_credentials=credentials
     server.allowed_hosts={authority.lower()} if tls is not None else {'127.0.0.1:'+str(server.server_port),'localhost:'+str(server.server_port)}
     server.sessions=Sessions(credentials[0][2])
@@ -207,7 +209,7 @@ class AgentAudit:
     """Bounded, best-effort activity metadata, never arbitrary request content."""
     LIMIT=1000
     MAX_AGE=30*24*60*60
-    TOOL_NAMES=frozenset(t['name'] for t in READ_TOOLS+[WRITE_TOOL])
+    TOOL_NAMES=frozenset(t['name'] for t in READ_TOOLS+[WRITE_TOOL,SEMANTIC_TOOL])
     def __init__(self,store,clock=time.time):
         self.store=store; self.clock=clock; self.lock=threading.Lock(); self.write_failed=False
         with store.db() as c:
@@ -267,7 +269,7 @@ class AgentRegistry:
                     if name in names or not isinstance(principal,str) or not re.fullmatch(r'managed:[a-f0-9]{32}',principal) or not isinstance(digest,bytes) or len(digest)!=32 or digest in digests or write not in (0,1):
                         raise ValueError('Conflicting or invalid managed credential')
                     names.add(name);digests.add(digest)
-                    self.dynamic[name]=(digest,principal,MemoryTools(store,scope,write==1))
+                    self.dynamic[name]=(digest,principal,MemoryTools(store,scope,write==1,semantic_service=server.semantic_service))
             self.publish()
             server.audit=AgentAudit(store)
             server.agent_admin=self
@@ -310,7 +312,7 @@ class AgentRegistry:
                 if digest in self.forbidden or any(hmac.compare_digest(digest,x[0]) for x in self.server.agent_credentials):
                     raise ValueError('Token collision; retry')
                 principal='managed:'+secrets.token_hex(16)
-                tools=MemoryTools(self.store,scope,write)
+                tools=MemoryTools(self.store,scope,write,semantic_service=self.server.semantic_service)
                 c.execute('INSERT INTO mcp_agents VALUES (?,?,?,?,?)',(name,principal,digest,json.dumps(scope),int(write)))
             self.dynamic[name]=(digest,principal,tools)
             self.publish()
@@ -333,13 +335,15 @@ def main():
     parser.add_argument('--port',type=int,default=8100)
     parser.add_argument('--project',action='append',required=True)
     parser.add_argument('--allow-write',action='store_true')
+    parser.add_argument('--semantic-model-dir',help='Explicit trusted local MiniLM model directory (Linux only)')
     a=parser.parse_args()
     path=Path(a.data)/'memory.sqlite3'
     if not path.is_file(): parser.error('Existing memory.sqlite3 required')
     token=os.getenv('DEVMEMORY_AGENT_TOKEN','')
     if token and token in (os.getenv('DEVMEMORY_TOKEN'),os.getenv('DEVMEMORY_GITHUB_TOKEN')):
         parser.error('Use a distinct agent token')
-    try: server=make_http_server(Store(path),a.port,token,a.project,a.allow_write)
+    service=SemanticService(a.data,a.semantic_model_dir) if a.semantic_model_dir else None
+    try: server=make_http_server(Store(path),a.port,token,a.project,a.allow_write,semantic_service=service)
     except ValueError as e: parser.error(str(e))
     try: server.serve_forever()
     except KeyboardInterrupt: pass

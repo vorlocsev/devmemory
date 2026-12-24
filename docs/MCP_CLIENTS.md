@@ -1,4 +1,4 @@
-# MCP client setup (DevMemory 0.4.3 preview)
+# MCP client setup (DevMemory 0.5.0 preview)
 
 The examples use the legacy MCP 2025 lifecycle. Physical Windows Codex read/write acceptance was reported in PR #5; Claude Code acceptance is pending. A client that insists on MCP 2026 may not connect. Never bypass TLS verification or expose the endpoint to the public internet.
 
@@ -72,3 +72,11 @@ The existing `mcp_token`, `mcp_projects` and `mcp_allow_write` continue to confi
 Save HA configuration and restart to add, change or remove credentials. Existing sessions are invalidated on restart; tokens cannot use or delete another agent's sessions. Invalid configuration disables managed MCP while Ingress remains available. The app does not expose credentials via status or logical backup. Full HA configuration/backups contain plaintext secrets; protect them. Agent IDs and scopes do not alter project ownership. Static configuration credentials cannot be edited or revoked live; managed credentials have a separate UI and live revocation. Test negative cross-agent reads and writes before widening production access.
 
 For managed credentials created in Integrations > MCP, copy the one-time token into the intended native client's secret environment variable. The Windows wizard registers only the devmemory server name and does not replace existing registration; configure another named server manually if needed. Do not share secrets or place them in AGENTS.md. Revocation of managed tokens is immediate; static configuration credentials require restart.
+
+### Optional semantic MCP developer preview
+
+Native Linux stdio or loopback HTTP only: provision the verified model and dependencies separately, add `--semantic-model-dir /path/to/verified/model` to the adapter invocation. `search_semantic` is read-only and uses explicit project, query, optional limit. It does not create embeddings automatically. Run administrative indexing separately. Existing `search_memory` remains available; managed HA HTTPS requires the separate opt-in described below. Set client request timeout to allow a cold model worker (up to 60 seconds). Never expose the loopback HTTP listener publicly.
+
+### Home Assistant ARM64 semantic MCP preview
+
+After provisioning the pinned local model, enable both app options `semantic_enabled` and `semantic_mcp_enabled`, restart, and reconnect the MCP client. The existing per-agent project allowlists apply to `search_semantic`; no agent receives index-management permissions. If disabled, missing configuration or low memory, use `search_memory` instead. Set client request timeout to accommodate a cold worker (up to 60 seconds). Existing HTTPS token and certificate setup does not change.

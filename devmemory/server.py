@@ -9,7 +9,7 @@ from github_scheduler import SyncBusy, SyncDeferred, run_sync, scheduler_loop
 from hybrid_search import rank_hybrid
 from semantic_service import SemanticService, SemanticBusy, SemanticUnavailable, SemanticMemoryLow
 
-VERSION='0.4.3'
+VERSION='0.5.0'
 KINDS={'decision','evidence','blocker','plan','lesson','note'}
 STATES={'verified','reported','proposed','unknown'}
 SLUG=re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')

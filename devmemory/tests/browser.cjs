@@ -216,7 +216,7 @@ async function main(){
       const req=route.request(),u=new URL(req.url());
       assert.equal(req.headers().authorization,undefined,'browser must not send token in ingress mode');
       const target=u.pathname.slice('/fixture-ingress'.length)+u.search;
-      if(target==='/health')return route.fulfill({json:{status:'ok',version:'0.4.3',mode:'ingress'}});
+      if(target==='/health')return route.fulfill({json:{status:'ok',version:'0.5.0',mode:'ingress'}});
       const response=await route.fetch({url:origin+target,headers:{...req.headers(),authorization:'Bearer '+token}});
       return route.fulfill({response});
     });
@@ -236,6 +236,8 @@ async function main(){
     // Browser-only admin fixtures: real API authorization and revocation are tested separately.
     let agentList=[{id:'legacy',projects:['alpha-test'],allow_write:false,source:'configuration'}];
     const agentSecret='fixture-only-'+ 's'.repeat(43);
+    let delayAgent=false,releaseAgent,agentRequested;
+    const pendingAgent=new Promise(resolve=>{agentRequested=resolve});
     await ip.route(origin+'/fixture-ingress/api/mcp/status',route=>route.fulfill({json:{state:'enabled',authority:'localhost:8100',projects:['alpha-test'],allow_write:false}}));
     await ip.route(origin+'/fixture-ingress/api/mcp/agents',async route=>{
       const req=route.request();
@@ -243,7 +245,9 @@ async function main(){
       if(req.method()==='GET')return route.fulfill({json:agentList});
       assert.equal(req.headers()['x-devmemory'],'1');
       assert.deepEqual(req.postDataJSON(),{id:'fixture-agent',projects:['alpha-test','beta_test'],allow_write:true});
-      const a={...req.postDataJSON(),source:'managed'};agentList.push(a);return route.fulfill({status:201,json:{...a,token:agentSecret}});
+      const a={...req.postDataJSON(),source:'managed'};agentList.push(a);
+      if(delayAgent)await new Promise(resolve=>{releaseAgent=resolve;agentRequested()});
+      return route.fulfill({status:201,json:{...a,token:agentSecret}});
     });
     await ip.route(origin+'/fixture-ingress/api/mcp/agents/revoke',route=>{
       assert.equal(route.request().headers()['x-devmemory'],'1');
@@ -273,6 +277,27 @@ async function main(){
     ip.once('dialog',d=>d.accept());await ip.locator('#agentList button').click();await ready(ip);
     assert.equal(await ip.locator('#agentList button').count(),0);
     assert.equal(await ip.locator('#agentSecret').textContent(),'');
+    // A project switch must clear the one-time token even within Integrations.
+    async function createFixtureAgent(){
+      await ip.locator('#agentForm [name=id]').fill('fixture-agent');
+      await ip.locator('#agentForm [name=projects]').fill('alpha-test,beta_test');
+      await ip.locator('#agentForm [name=allow_write]').check();
+      await ip.locator('#agentForm button').click();
+    }
+    await createFixtureAgent();await ready(ip);await visible(ip,'#agentSecretBox');
+    await ip.locator('#project').selectOption('beta_test');await ready(ip);
+    assert.equal(await ip.locator('#agentSecret').textContent(),'');
+    assert.equal(await ip.locator('#agentSecretBox').isVisible(),false);
+    ip.once('dialog',d=>d.accept());await ip.locator('#agentList button').click();await ready(ip);
+    await ip.locator('#project').selectOption('alpha-test');await ready(ip);
+    // Simulate pagehide while the server is generating a new credential.
+    delayAgent=true;await createFixtureAgent();await pendingAgent;
+    await ip.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+    releaseAgent();await ready(ip);
+    assert.equal(await ip.locator('#agentSecret').textContent(),'');
+    assert.equal(await ip.locator('#agentSecretBox').isVisible(),false);
+    assert.equal(await ip.locator('#agentList button').count(),1);
+    ip.once('dialog',d=>d.accept());await ip.locator('#agentList button').click();await ready(ip);
     assert.deepEqual(ingressErrors,[]);await ing.close();
     console.log('PASS: simulated ingress path, automatic workspace, token hidden, navigation');
   }finally{

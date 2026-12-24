@@ -1,23 +1,25 @@
-# Unreleased — 0.5.0 search foundation
+# 0.5.0 — experimental preview
 - Optional bounded approximate lexical search: exact FTS5 candidates, partial OR candidates and recent character-trigram matching. Default exact mode unchanged. No model or network dependency.
 - Available in web UI, REST and MCP search_memory. Project isolation and pagination retained. Not semantic embeddings.
 - Precomputed per-field trigram postings, deep partial FTS fallback and a synthetic bilingual ranking/latency benchmark with deterministic quality checks in CI. Timing is diagnostic, not a Pi acceptance gate.
 
 - Optional vector index foundation: model fingerprint, project-local derived vectors, bounded batch/scan, finite normalized float32, deletion cascade and explicit rebuild. Tests use synthetic provider only; no model inference or public API enabled.
 
-- Optional local MiniLM provider with pinned official ARM64 INT8 ONNX and tokenizer checksums, CPU-only inference, 128-token truncation and mean pooling. Separate real-model native ARM64 CI; runtime dependencies not installed in the standard image. No automatic download or production search exposure.
+- Optional local MiniLM provider with pinned official ARM64 INT8 ONNX and tokenizer checksums, CPU-only inference, 128-token truncation and mean pooling. Separate real-model native ARM64 CI; ARM64 runtime dependencies installed in a separate build-time environment. No automatic download or production search exposure.
 
 - Explicit Linux local CLI for status, bounded indexing, rank fusion and clearing derived vectors. Per-data-directory model-operation lock; no resident model, automatic download or server API yet. Provisional cosine cutoff; native ARM64 acceptance also checks combined ranking.
 
-- Experimental standalone admin REST bridge for semantic status, single-batch indexing and retrieval. Explicit model directory, isolated on-demand worker, one active operation, 60-second timeout, query on stdin and sanitized failures. HA Ingress and MCP remain disabled for semantic requests.
+- Experimental standalone admin REST bridge for semantic status, single-batch indexing and retrieval. Explicit model directory, isolated on-demand worker, one active operation, 60-second timeout, query on stdin and sanitized failures. HA Ingress and managed MCP are separately opt-in.
 
-- Opt-in read-only `search_semantic` MCP tool for local stdio and loopback HTTP; scoped before worker launch, bounded result previews, sanitized worker failures, no index-management tool. Managed HA HTTPS remains disabled. Real ARM64 acceptance also exercises the MCP worker path.
+- Opt-in read-only `search_semantic` MCP tool for local stdio and loopback HTTP; scoped before worker launch, bounded result previews, sanitized worker failures, no index-management tool. Managed HA HTTPS is separately opt-in. Real ARM64 acceptance also exercises the MCP worker path.
 
 - Optional semantic browser panel: explicit status, single-batch indexing and meaning search, index coverage, bounded read-only previews, Russian/English labels, sanitized text rendering and project-switch reset. Hidden by default when semantic REST is disabled. Browser tests use mocked model responses.
 
-- HA ARM64 opt-in semantic REST/UI integration: build-time isolated Python environment, manually provisioned pinned model files in app config, disabled by default, 768 MiB available-memory preflight and configuration status. Native offline image smoke added; HA HTTPS MCP not yet enabled. No hard RAM cap.
+- HA ARM64 opt-in semantic REST/UI integration: build-time isolated Python environment, manually provisioned pinned model files in app config, disabled by default, 768 MiB available-memory preflight and configuration status. Native offline image smoke added; HA HTTPS MCP requires a separate option. No hard RAM cap.
 
 - Explicit `semantic_mcp_enabled` opt-in for managed HA HTTPS MCP, sharing the REST worker and memory preflight; existing scoped and revoked credentials remain enforced. Fixed offline Ingress smoke to require direct-access rejection (403), not public health access. TLS tests exercise opt-in, read-only scope and low-memory errors; offline image test adds actual MCP tool dispatch.
+
+- One-time agent token display is invalidated on project switch, navigation, logout and pagehide, including late create responses. Legacy credential and semantic MCP availability labeled in UI. Physical Pi acceptance remains pending.
 
 # 0.4.3 — preview
 - Optional additional named MCP agents with distinct tokens, explicit project allowlists and independent append permission. Legacy token behavior unchanged.

@@ -1,4 +1,4 @@
-# MCP client setup (DevMemory 0.4.3 preview)
+# MCP client setup (DevMemory 0.5.0 preview)
 
 The examples use the legacy MCP 2025 lifecycle. Physical Windows Codex read/write acceptance was reported in PR #5; Claude Code acceptance is pending. A client that insists on MCP 2026 may not connect. Never bypass TLS verification or expose the endpoint to the public internet.
 
@@ -75,7 +75,7 @@ For managed credentials created in Integrations > MCP, copy the one-time token i
 
 ### Optional semantic MCP developer preview
 
-Native Linux stdio or loopback HTTP only: provision the verified model and dependencies separately, add `--semantic-model-dir /path/to/verified/model` to the adapter invocation. `search_semantic` is read-only and uses explicit project, query, optional limit. It does not create embeddings automatically. Run administrative indexing separately. Existing `search_memory` remains available; managed HA HTTPS does not expose semantic search yet. Set client request timeout to allow a cold model worker (up to 60 seconds). Never expose the loopback HTTP listener publicly.
+Native Linux stdio or loopback HTTP only: provision the verified model and dependencies separately, add `--semantic-model-dir /path/to/verified/model` to the adapter invocation. `search_semantic` is read-only and uses explicit project, query, optional limit. It does not create embeddings automatically. Run administrative indexing separately. Existing `search_memory` remains available; managed HA HTTPS requires the separate opt-in described below. Set client request timeout to allow a cold model worker (up to 60 seconds). Never expose the loopback HTTP listener publicly.
 
 ### Home Assistant ARM64 semantic MCP preview
 
